@@ -8,7 +8,7 @@
 //! (https://github.com/usebruno/bruno, packages/bruno-app/src/themes, MIT).
 
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, rgb};
 
 pub mod font_size {
     use gpui_kit::{Pixels, px};
@@ -64,6 +64,12 @@ pub mod dim {
     pub const ICON_SM: Pixels = px(14.);
     pub const ICON_MD: Pixels = px(16.);
     pub const ICON_EMPTY_STATE: Pixels = px(40.);
+    pub const MESSAGE_MAX_WIDTH: Pixels = px(520.);
+    pub const HEADER_NAME_WIDTH: Pixels = px(200.);
+    pub const RUN_LOG_WIDTH: Pixels = px(440.);
+    pub const LOG_INDEX: Pixels = px(28.);
+    pub const LOG_STATUS: Pixels = px(96.);
+    pub const LOG_NUMBER: Pixels = px(60.);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,7 +114,6 @@ pub struct Tokens {
     pub brand: Hsla,
     pub send: Hsla,
     pub send_hover: Hsla,
-    pub send_divider: Hsla,
     pub success: Hsla,
     pub error: Hsla,
     pub method_get: Hsla,
@@ -142,7 +147,6 @@ impl Tokens {
             brand: hex(0xff6c37),
             send: hex(0x097bed),
             send_hover: hex(0x0265d2),
-            send_divider: rgba(0xffffff40).into(),
             success: hex(0x6bdd9a),
             error: hex(0xf79a8e),
             method_get: hex(0x6bdd9a),

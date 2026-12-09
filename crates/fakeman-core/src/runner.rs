@@ -122,6 +122,13 @@ impl Response {
         (200..300).contains(&self.status)
     }
 
+    /// The standard reason phrase for the status, such as `Created` for 201.
+    pub fn reason(&self) -> Option<&'static str> {
+        reqwest::StatusCode::from_u16(self.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+    }
+
     /// The kept body as text, with invalid UTF-8 replaced.
     pub fn text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.body)

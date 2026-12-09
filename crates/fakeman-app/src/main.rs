@@ -2,6 +2,7 @@
 
 mod editor;
 mod mapping;
+mod response;
 mod state;
 mod theme;
 
@@ -22,12 +23,22 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use response::ResponsePanel;
 use state::{AppState, StateError};
 use theme::{ActiveTokens as _, Method, Tokens, corner, dim, font_size, spacing};
 
 const WORKSPACE: &str = "My Workspace";
 
-actions!(fakeman, [NewEndpoint, DuplicateEndpoint]);
+const SEND_TOOLTIP: &str = if cfg!(target_os = "macos") {
+    "Send (Cmd+Enter)"
+} else {
+    "Send (Ctrl+Enter)"
+};
+
+actions!(
+    fakeman,
+    [NewEndpoint, DuplicateEndpoint, SendRequest, CancelRun]
+);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
@@ -50,6 +61,7 @@ struct FakemanWindow {
     shown: Option<EndpointId>,
     request_tab: RequestTab,
     editor: Option<Entity<RequestEditor>>,
+    response: Entity<ResponsePanel>,
     sidebar_view: SidebarView,
     _subscriptions: Vec<Subscription>,
 }
@@ -58,6 +70,7 @@ impl FakemanWindow {
     fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or paste text"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search collections"));
+        let response = cx.new(|cx| ResponsePanel::new(state.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(&url, window, |this, url, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -77,6 +90,7 @@ impl FakemanWindow {
                 window.push_notification(Notification::error(message.clone()).title("fakeman"), cx);
             }),
             cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe(&response, |_, _, cx| cx.notify()),
         ];
         let flush_state = state.clone();
         window.on_window_should_close(cx, move |_, cx| {
@@ -95,6 +109,7 @@ impl FakemanWindow {
             shown: None,
             request_tab: RequestTab::Body,
             editor: None,
+            response,
             sidebar_view: SidebarView::Collections,
             _subscriptions: subscriptions,
         };
@@ -174,6 +189,26 @@ impl FakemanWindow {
         }
     }
 
+    fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.send(cx);
+    }
+
+    fn on_cancel_run(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.state.read(cx).selected() {
+            self.response.update(cx, |response, _| response.cancel(id));
+        }
+    }
+
+    /// Saves the draft and sends it with its run settings.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.state.read(cx).draft().cloned() else {
+            return;
+        };
+        self.state.update(cx, |state, cx| state.flush_or_report(cx));
+        self.response
+            .update(cx, |response, cx| response.send(&draft, cx));
+    }
+
     fn start_rename(&mut self, id: EndpointId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.state.read(cx).endpoint(id).map(|e| e.name.clone()) else {
             return;
@@ -227,6 +262,8 @@ impl FakemanWindow {
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.update_state(window, cx, |state| state.delete(id));
+                        this.response
+                            .update(cx, |response, cx| response.forget(id, cx));
                     })
                     .ok();
                     true
@@ -708,6 +745,11 @@ impl FakemanWindow {
     }
 
     fn request_line(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self
+            .state
+            .read(cx)
+            .selected()
+            .is_some_and(|id| self.response.read(cx).is_running(id));
         h_flex()
             .flex_none()
             .px(spacing::XL)
@@ -750,42 +792,45 @@ impl FakemanWindow {
                             .child(Input::new(&self.url).appearance(false)),
                     ),
             )
-            .child(
+            .child(if running {
+                h_flex()
+                    .id("cancel")
+                    .w(dim::SEND_WIDTH)
+                    .h(dim::REQUEST_LINE_HEIGHT)
+                    .justify_center()
+                    .rounded(corner::MD)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg_raised)
+                    .hover(|s| s.bg(t.bg_hover))
+                    .cursor_pointer()
+                    .text_size(font_size::MD)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .tooltip(|window, cx| Tooltip::new("Cancel run (Esc)").build(window, cx))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.on_cancel_run(&CancelRun, window, cx)
+                        }),
+                    )
+                    .child("Cancel")
+            } else {
                 h_flex()
                     .id("send")
                     .w(dim::SEND_WIDTH)
                     .h(dim::REQUEST_LINE_HEIGHT)
+                    .justify_center()
                     .rounded(corner::MD)
                     .bg(t.send)
                     .hover(|s| s.bg(t.send_hover))
                     .cursor_pointer()
+                    .text_size(font_size::MD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text_on_accent)
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.push_notification(
-                            Notification::info("Sending arrives in a later phase.").title("Send"),
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .text_size(font_size::MD)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Send"),
-                    )
-                    .child(
-                        div()
-                            .h_full()
-                            .px(spacing::SM)
-                            .flex()
-                            .items_center()
-                            .border_l_1()
-                            .border_color(t.send_divider)
-                            .child(Icon::new(IconName::ChevronDown).size(dim::ICON_SM)),
-                    ),
-            )
+                    .tooltip(|window, cx| Tooltip::new(SEND_TOOLTIP).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                    .child("Send")
+            })
     }
 
     fn request_tabs(
@@ -842,65 +887,6 @@ impl FakemanWindow {
             .child(tab(RequestTab::Run, "Run", None))
     }
 
-    fn response(&self, t: &Tokens) -> impl IntoElement {
-        let stat = |label: &'static str| {
-            h_flex()
-                .gap(spacing::XS)
-                .child(div().text_color(t.text_subtle).child(label))
-                .child(div().text_color(t.text_muted).child("—"))
-        };
-        v_flex()
-            .size_full()
-            .bg(t.bg_app)
-            .child(
-                h_flex()
-                    .h(dim::BAR_HEIGHT)
-                    .flex_none()
-                    .px(spacing::XL)
-                    .items_center()
-                    .justify_between()
-                    .text_size(font_size::BASE)
-                    .child(
-                        h_flex()
-                            .gap(spacing::XS)
-                            .items_center()
-                            .text_color(t.text)
-                            .child("Response")
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(dim::ICON_SM)
-                                    .text_color(t.text_subtle),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(spacing::LG)
-                            .items_center()
-                            .child(stat("Status"))
-                            .child(stat("Time"))
-                            .child(stat("Size")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(spacing::MD)
-                    .text_color(t.text_subtle)
-                    .child(
-                        Icon::default()
-                            .path("icons/send.svg")
-                            .size(dim::ICON_EMPTY_STATE),
-                    )
-                    .child(
-                        div()
-                            .text_size(font_size::BASE)
-                            .child("Click Send to get a response"),
-                    ),
-            )
-    }
-
     fn no_endpoint(t: &Tokens) -> impl IntoElement {
         v_flex()
             .size_full()
@@ -955,7 +941,7 @@ impl FakemanWindow {
                         resizable_panel()
                             .size(dim::RESPONSE_HEIGHT)
                             .size_range(dim::RESPONSE_MIN..px(2000.))
-                            .child(self.response(t)),
+                            .child(self.response.clone()),
                     ),
             ),
         )
@@ -1005,6 +991,8 @@ impl Render for FakemanWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_new_endpoint))
             .on_action(cx.listener(Self::on_duplicate_endpoint))
+            .on_action(cx.listener(Self::on_send))
+            .on_action(cx.listener(Self::on_cancel_run))
             .size_full()
             .bg(t.bg_app)
             .text_color(t.text)
@@ -1051,14 +1039,16 @@ fn main() {
     gpui_kit::application().with_assets(AllAssets).run(|cx| {
         gpui_kit::init(cx);
         Tokens::postman_dark().install(cx);
-        let (new, duplicate) = if cfg!(target_os = "macos") {
-            ("cmd-n", "cmd-d")
+        let (new, duplicate, send) = if cfg!(target_os = "macos") {
+            ("cmd-n", "cmd-d", "cmd-enter")
         } else {
-            ("ctrl-n", "ctrl-d")
+            ("ctrl-n", "ctrl-d", "ctrl-enter")
         };
         cx.bind_keys([
             KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
             KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
+            KeyBinding::new(send, SendRequest, Some("Fakeman")),
+            KeyBinding::new("escape", CancelRun, Some("Fakeman")),
         ]);
 
         let (store, mut startup_error) = open_store();
