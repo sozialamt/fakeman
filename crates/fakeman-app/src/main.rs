@@ -18,8 +18,8 @@ use editor::{RequestEditor, RequestTab};
 use fakeman_core::{Endpoint, Method};
 use fakeman_store::{EndpointId, Store};
 use gpui_kit::component::{
-    Icon, IconName, TitleBar, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
+    button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
@@ -914,8 +914,12 @@ impl FakemanWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let this = cx.entity().downgrade();
+        // A custom size: the named sizes set a fixed height, which would override `h_full`
+        // and leave the button at the top of the request line. This one only sets padding.
         Button::new("method")
             .ghost()
+            .with_size(Size::Size(px(0.)))
+            .rounded(ButtonRounded::None)
             .w_full()
             .h_full()
             .accessibility_label("HTTP method")
