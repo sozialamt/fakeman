@@ -2,10 +2,15 @@
 
 mod editor;
 mod mapping;
+mod prefs;
 mod response;
 mod state;
 mod theme;
+mod transfer;
 
+use std::path::PathBuf;
+
+use anyhow::Context as _;
 use editor::{RequestEditor, RequestTab};
 use fakeman_core::Endpoint;
 use fakeman_store::{EndpointId, Store};
@@ -17,12 +22,13 @@ use gpui_kit::component::{
     input::{Escape, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     notification::Notification,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use prefs::{Prefs, SavedBounds, ThemeChoice};
 use response::ResponsePanel;
 use state::{AppState, StateError};
 use theme::{ActiveTokens as _, Method, Tokens, corner, dim, font_size, spacing};
@@ -37,7 +43,13 @@ const SEND_TOOLTIP: &str = if cfg!(target_os = "macos") {
 
 actions!(
     fakeman,
-    [NewEndpoint, DuplicateEndpoint, SendRequest, CancelRun]
+    [
+        NewEndpoint,
+        DuplicateEndpoint,
+        SendRequest,
+        CancelRun,
+        SaveEndpoint
+    ]
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,11 +75,19 @@ struct FakemanWindow {
     editor: Option<Entity<RequestEditor>>,
     response: Entity<ResponsePanel>,
     sidebar_view: SidebarView,
+    prefs: Prefs,
+    prefs_path: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl FakemanWindow {
-    fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        state: Entity<AppState>,
+        prefs: Prefs,
+        prefs_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or paste text"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search collections"));
         let response = cx.new(|cx| ResponsePanel::new(state.clone(), cx));
@@ -93,8 +113,16 @@ impl FakemanWindow {
             cx.observe(&response, |_, _, cx| cx.notify()),
         ];
         let flush_state = state.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
             flush_state.update(cx, |state, cx| state.flush_or_report(cx));
+            let bounds = SavedBounds::from_window(window.window_bounds());
+            this.update(cx, |this, _| {
+                this.prefs.window = Some(bounds);
+                // Nothing can be reported once the window is closing.
+                let _ = this.save_prefs();
+            })
+            .ok();
             true
         });
         let focus = cx.focus_handle();
@@ -111,6 +139,8 @@ impl FakemanWindow {
             editor: None,
             response,
             sidebar_view: SidebarView::Collections,
+            prefs,
+            prefs_path,
             _subscriptions: subscriptions,
         };
         this.sync_editor(window, cx);
@@ -187,6 +217,103 @@ impl FakemanWindow {
         if let Some(id) = self.state.read(cx).selected() {
             self.duplicate(id, window, cx);
         }
+    }
+
+    fn save_prefs(&self) -> std::io::Result<()> {
+        match &self.prefs_path {
+            Some(path) => self.prefs.save(path),
+            None => Ok(()),
+        }
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.theme = self.prefs.theme.toggled();
+        tokens_for(self.prefs.theme).install(cx);
+        cx.refresh_windows();
+        if let Err(err) = self.save_prefs() {
+            window.push_notification(
+                Notification::error(format!("Could not save settings: {err}")).title("fakeman"),
+                cx,
+            );
+        }
+    }
+
+    fn on_save(&mut self, _: &SaveEndpoint, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.flush_or_report(cx));
+    }
+
+    fn notify(window: &mut Window, cx: &mut App, result: anyhow::Result<String>) {
+        let notification = match result {
+            Ok(message) => Notification::success(message),
+            Err(err) => Notification::error(format!("{err:#}")),
+        };
+        window.push_notification(notification.title("fakeman"), cx);
+    }
+
+    /// Asks for a JSON file and adds its endpoints to the list.
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match paths.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let parsed = std::fs::read_to_string(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| transfer::from_json(&text))
+                .with_context(|| format!("importing {}", path.display()));
+            this.update_in(cx, |this, window, cx| match parsed {
+                Ok(endpoints) => {
+                    if let Some(count) =
+                        this.update_state(window, cx, |state| state.import(endpoints))
+                    {
+                        let noun = if count == 1 { "endpoint" } else { "endpoints" };
+                        Self::notify(window, cx, Ok(format!("Imported {count} {noun}.")));
+                    }
+                }
+                Err(err) => Self::notify(window, cx, Err(err)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes every endpoint to a JSON file the user picks.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let exported = self
+            .state
+            .update(cx, |state, _| state.export_all())
+            .and_then(|endpoints| Ok((endpoints.len(), transfer::to_json(&endpoints)?)));
+        let (count, text) = match exported {
+            Ok(exported) => exported,
+            Err(err) => return Self::notify(window, cx, Err(err.context("exporting endpoints"))),
+        };
+        let dir = directories::UserDirs::new()
+            .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_path_buf())
+            .unwrap_or_default();
+        let path = cx.prompt_for_new_path(&dir, Some(transfer::DEFAULT_FILE_NAME));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let result = std::fs::write(&path, text)
+                .with_context(|| format!("writing {}", path.display()))
+                .map(|()| {
+                    let noun = if count == 1 { "endpoint" } else { "endpoints" };
+                    format!("Exported {count} {noun} to {}.", path.display())
+                });
+            cx.update(|window, cx| Self::notify(window, cx, result))
+                .ok();
+        })
+        .detach();
     }
 
     fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
@@ -271,7 +398,11 @@ impl FakemanWindow {
         });
     }
 
-    fn header(&self, t: &Tokens) -> impl IntoElement {
+    fn header(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_icon, theme_label) = match self.prefs.theme {
+            ThemeChoice::Dark => ("icons/sun.svg", "Switch to light theme"),
+            ThemeChoice::Light => ("icons/moon.svg", "Switch to dark theme"),
+        };
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -342,8 +473,21 @@ impl FakemanWindow {
                         .gap(spacing::LG)
                         .items_center()
                         .text_color(t.text_muted)
-                        .child(Icon::new(IconName::Settings).size(dim::ICON_MD))
-                        .child(Icon::new(IconName::Bell).size(dim::ICON_MD)),
+                        .child(
+                            div()
+                                .id("toggle-theme")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.text))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(theme_label).build(window, cx)
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.toggle_theme(window, cx)
+                                    }),
+                                )
+                                .child(Icon::default().path(theme_icon).size(dim::ICON_MD)),
+                        ),
                 ),
         )
     }
@@ -536,7 +680,12 @@ impl FakemanWindow {
                             .child(Self::small_button(t, "New").on_click(
                                 cx.listener(|this, _, window, cx| this.create(window, cx)),
                             ))
-                            .child(Self::small_button(t, "Import")),
+                            .child(Self::small_button(t, "Import").on_click(
+                                cx.listener(|this, _, window, cx| this.import(window, cx)),
+                            ))
+                            .child(Self::small_button(t, "Export").on_click(
+                                cx.listener(|this, _, window, cx| this.export(window, cx)),
+                            )),
                     ),
             )
             .child(
@@ -573,8 +722,7 @@ impl FakemanWindow {
                                     Input::new(&self.search).appearance(false).cleanable(true),
                                 ),
                             ),
-                    )
-                    .child(Icon::new(IconName::Ellipsis).size(dim::ICON_MD)),
+                    ),
             )
             .child(content)
     }
@@ -632,6 +780,14 @@ impl FakemanWindow {
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+                    // Middle-click closes any tab, like in a browser.
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.update_state(window, cx, |state| state.close_tab(id));
+                        }),
+                    )
                     .child(
                         div()
                             .text_size(font_size::XS)
@@ -936,15 +1092,44 @@ impl FakemanWindow {
         v_flex().size_full().bg(t.bg_app).child(tab_strip).child(
             div().flex_1().min_h_0().child(
                 v_resizable("request-response")
+                    .on_resize(self.remember_size(
+                        |prefs, sizes| {
+                            prefs.response_height = sizes.get(1).copied();
+                        },
+                        cx,
+                    ))
                     .child(resizable_panel().child(editor))
                     .child(
                         resizable_panel()
-                            .size(dim::RESPONSE_HEIGHT)
+                            .size(Prefs::panel_size(
+                                self.prefs.response_height,
+                                dim::RESPONSE_HEIGHT,
+                            ))
                             .size_range(dim::RESPONSE_MIN..px(2000.))
                             .child(self.response.clone()),
                     ),
             ),
         )
+    }
+
+    /// An `on_resize` handler that stores a split size in the preferences;
+    /// they are written when the window closes.
+    fn remember_size(
+        &self,
+        store: fn(&mut Prefs, &[f32]),
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |state, _, cx| {
+            let sizes: Vec<f32> = state
+                .read(cx)
+                .sizes()
+                .iter()
+                .map(|s| f32::from(*s))
+                .collect();
+            this.update(cx, |this, _| store(&mut this.prefs, &sizes))
+                .ok();
+        }
     }
 
     fn status_bar(&self, t: &Tokens) -> impl IntoElement {
@@ -993,17 +1178,27 @@ impl Render for FakemanWindow {
             .on_action(cx.listener(Self::on_duplicate_endpoint))
             .on_action(cx.listener(Self::on_send))
             .on_action(cx.listener(Self::on_cancel_run))
+            .on_action(cx.listener(Self::on_save))
             .size_full()
             .bg(t.bg_app)
             .text_color(t.text)
-            .child(self.header(&t))
+            .child(self.header(&t, cx))
             .child(
                 h_flex().flex_1().min_h_0().child(
                     div().flex_1().min_w_0().h_full().child(
                         h_resizable("sidebar-workbench")
+                            .on_resize(self.remember_size(
+                                |prefs, sizes| {
+                                    prefs.sidebar_width = sizes.first().copied();
+                                },
+                                cx,
+                            ))
                             .child(
                                 resizable_panel()
-                                    .size(dim::SIDEBAR_WIDTH)
+                                    .size(Prefs::panel_size(
+                                        self.prefs.sidebar_width,
+                                        dim::SIDEBAR_WIDTH,
+                                    ))
                                     .size_range(dim::SIDEBAR_MIN..dim::SIDEBAR_MAX)
                                     .fixed()
                                     .child(self.sidebar(&t, cx)),
@@ -1013,6 +1208,13 @@ impl Render for FakemanWindow {
                 ),
             )
             .child(self.status_bar(&t))
+    }
+}
+
+fn tokens_for(theme: ThemeChoice) -> Tokens {
+    match theme {
+        ThemeChoice::Dark => Tokens::postman_dark(),
+        ThemeChoice::Light => Tokens::postman_light(),
     }
 }
 
@@ -1038,17 +1240,20 @@ fn open_store() -> (Store, Option<String>) {
 fn main() {
     gpui_kit::application().with_assets(AllAssets).run(|cx| {
         gpui_kit::init(cx);
-        Tokens::postman_dark().install(cx);
-        let (new, duplicate, send) = if cfg!(target_os = "macos") {
-            ("cmd-n", "cmd-d", "cmd-enter")
+        let prefs_path = Prefs::default_path();
+        let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
+        tokens_for(prefs.theme).install(cx);
+        let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
+            ("cmd-n", "cmd-d", "cmd-enter", "cmd-s")
         } else {
-            ("ctrl-n", "ctrl-d", "ctrl-enter")
+            ("ctrl-n", "ctrl-d", "ctrl-enter", "ctrl-s")
         };
         cx.bind_keys([
             KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
             KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
             KeyBinding::new(send, SendRequest, Some("Fakeman")),
             KeyBinding::new("escape", CancelRun, Some("Fakeman")),
+            KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
         ]);
 
         let (store, mut startup_error) = open_store();
@@ -1066,13 +1271,21 @@ fn main() {
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("fakeman".into());
         }
-        options.window_bounds = Some(WindowBounds::centered(size(px(1280.), px(800.)), cx));
+        let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
+        options.window_bounds = Some(
+            prefs
+                .window
+                .and_then(|saved| saved.to_window_bounds(&displays))
+                .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+        );
 
         gpui_kit::open_window(options, cx, move |window, cx| {
             if let Some(message) = startup_error.take() {
                 window.push_notification(Notification::error(message).title("Database"), cx);
             }
-            cx.new(|cx| FakemanWindow::new(state.clone(), window, cx))
+            cx.new(|cx| {
+                FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+            })
         })
         .expect("failed to open the fakeman window");
     });

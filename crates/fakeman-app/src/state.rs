@@ -181,6 +181,43 @@ impl AppState {
         }
     }
 
+    /// Every saved endpoint, including unsaved edits to the draft, in list order.
+    pub fn export_all(&mut self) -> Result<Vec<Endpoint>> {
+        self.flush()?;
+        self.endpoints
+            .iter()
+            .map(|summary| {
+                self.store
+                    .get_endpoint(summary.id)
+                    .map(endpoint_from_record)
+                    .with_context(|| format!("reading \"{}\"", summary.name))
+            })
+            .collect()
+    }
+
+    /// Adds `endpoints` at the end of the list as new endpoints and opens the
+    /// first one. Returns how many were added.
+    pub fn import(&mut self, endpoints: Vec<Endpoint>) -> Result<usize> {
+        self.flush()?;
+        let mut first = None;
+        for mut endpoint in endpoints.iter().cloned() {
+            let record = self
+                .store
+                .create(&endpoint.name)
+                .with_context(|| format!("importing \"{}\"", endpoint.name))?;
+            endpoint.id = fakeman_core::EndpointId(record.id);
+            self.store
+                .save(&record_from_endpoint(&endpoint))
+                .with_context(|| format!("importing \"{}\"", endpoint.name))?;
+            first.get_or_insert(record.id);
+        }
+        self.reload_list()?;
+        if let Some(first) = first {
+            self.select(first)?;
+        }
+        Ok(endpoints.len())
+    }
+
     /// Changes the draft's URL; the caller schedules the save.
     pub fn set_url(&mut self, url: &str) {
         let Some(draft) = self.draft.as_mut().filter(|d| d.url != url) else {
@@ -410,6 +447,18 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_background_tab_keeps_the_selection() {
+        let mut state = AppState::load(Store::open_in_memory().unwrap()).unwrap();
+        let a = state.create().unwrap();
+        let b = state.create().unwrap();
+        state.set_url("https://b.test");
+        state.close_tab(a).unwrap();
+        assert_eq!(state.selected(), Some(b));
+        assert_eq!(state.open_tabs(), [b]);
+        assert_eq!(state.draft().unwrap().url, "https://b.test");
+    }
+
+    #[test]
     fn filter_matches_name_or_url_ignoring_case() {
         let mut state = AppState::load(Store::open_in_memory().unwrap()).unwrap();
         let a = state.create().unwrap();
@@ -422,5 +471,29 @@ mod tests {
         assert_eq!(found("orders"), [NEW_ENDPOINT_NAME]);
         assert_eq!(found("  ").len(), 2);
         assert!(found("nothing").is_empty());
+    }
+
+    #[test]
+    fn exported_endpoints_import_as_new_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = AppState::load(Store::open(dir.path().join("a.db")).unwrap()).unwrap();
+        let seeded = source.selected().unwrap();
+        source.set_url("https://unsaved.test");
+        let exported = source.export_all().unwrap();
+        assert_eq!(exported[0].url, "https://unsaved.test");
+        let text = crate::transfer::to_json(&exported).unwrap();
+
+        let mut target = AppState::load(Store::open_in_memory().unwrap()).unwrap();
+        let existing = target.create().unwrap();
+        let added = target
+            .import(crate::transfer::from_json(&text).unwrap())
+            .unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(names(&target), [NEW_ENDPOINT_NAME, "Create user"]);
+        let draft = target.draft().unwrap();
+        assert_ne!(draft.id.0, existing);
+        assert_eq!(draft.url, "https://unsaved.test");
+        assert_eq!(draft.fields, exported[0].fields);
+        assert_eq!(source.selected(), Some(seeded));
     }
 }
