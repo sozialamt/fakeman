@@ -20,6 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Number, Value};
 
+use crate::json_view::Highlighted;
 use crate::mapping::generator_display;
 use crate::state::AppState;
 use crate::theme::{ActiveTokens as _, Tokens, corner, dim, font_size, spacing};
@@ -172,7 +173,7 @@ pub struct RequestEditor {
     count_error: Option<&'static str>,
     delay_error: Option<&'static str>,
     rng: GenContext,
-    preview: Option<Result<String, String>>,
+    preview: Option<Result<Highlighted, String>>,
     locale: Entity<SelectState<LocaleOptions>>,
     _locale_subscription: Subscription,
     _state_observer: Subscription,
@@ -521,12 +522,12 @@ impl RequestEditor {
             let body = build_body(&draft.fields, draft.body_format, &mut self.rng)
                 .map_err(|error| error.to_string())?;
             match draft.body_format {
-                BodyFormat::Json => {
-                    serde_json::to_string_pretty(&body).map_err(|error| error.to_string())
-                }
-                BodyFormat::FormUrlEncoded => {
-                    encode_body(&body, draft.body_format).map_err(|error| error.to_string())
-                }
+                BodyFormat::Json => serde_json::to_string(&body)
+                    .map(|text| Highlighted::format(&text))
+                    .map_err(|error| error.to_string()),
+                BodyFormat::FormUrlEncoded => encode_body(&body, draft.body_format)
+                    .map(Highlighted::plain)
+                    .map_err(|error| error.to_string()),
             }
         })();
         self.preview = Some(result);
@@ -825,7 +826,7 @@ impl RequestEditor {
     fn render_preview(
         &self,
         t: &Tokens,
-        preview: &Result<String, String>,
+        preview: &Result<Highlighted, String>,
         cx: &Context<Self>,
     ) -> Div {
         let controls = h_flex()
@@ -853,7 +854,9 @@ impl RequestEditor {
                             .disabled(preview.is_err())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(Ok(text)) = &this.preview {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        text.text.to_string(),
+                                    ));
                                 }
                             })),
                     ),
@@ -862,7 +865,7 @@ impl RequestEditor {
             Ok(text) => div()
                 .font_family("monospace")
                 .text_size(font_size::BASE)
-                .child(text.clone()),
+                .child(text.element(t)),
             Err(error) => error_text(t, error.clone()),
         };
         v_flex()

@@ -20,8 +20,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::Value;
 
+use crate::json_view::Highlighted;
 use crate::state::AppState;
 use crate::theme::{ActiveTokens as _, Tokens, corner, dim, font_size, spacing};
 
@@ -49,10 +49,10 @@ pub enum RunStatus {
 pub struct RunRow {
     pub index: u32,
     pub outcome: Outcome,
-    /// The response body, pretty-printed when it is JSON.
-    pub body: Option<SharedString>,
-    /// The request body that was sent, pretty-printed when it is JSON.
-    pub payload: Option<SharedString>,
+    /// The response body, formatted and coloured when it is JSON.
+    pub body: Option<Highlighted>,
+    /// The request body that was sent, formatted and coloured when it is JSON.
+    pub payload: Option<Highlighted>,
     /// The sent body on one line, for the run log.
     pub payload_line: SharedString,
 }
@@ -330,7 +330,7 @@ impl ResponsePanel {
                     title.into(),
                     Some(format!("{hint}\n\n{}", error.message)),
                 )
-                .when_some(row.payload.clone(), |this, payload| {
+                .when_some(row.payload.as_ref(), |this, payload| {
                     this.child(div().w_full().child(Self::text_block(
                         t,
                         "payload-on-error",
@@ -364,7 +364,7 @@ impl ResponsePanel {
         };
         let content = match self.tab {
             DetailTab::Headers => Self::headers(t, &response.headers).into_any_element(),
-            DetailTab::Body | DetailTab::Payload => match shown.clone() {
+            DetailTab::Body | DetailTab::Payload => match shown.as_ref() {
                 Some(text) if !text.is_empty() => {
                     Self::text_block(t, "detail-text", text).into_any_element()
                 }
@@ -396,7 +396,7 @@ impl ResponsePanel {
                     ))
                     .child(tab(DetailTab::Payload, "Sent payload".into()))
                     .child(div().flex_1())
-                    .when_some(shown, |this, text| {
+                    .when_some(shown.map(|shown| shown.text), |this, text| {
                         this.child(
                             Button::new("copy-response")
                                 .small()
@@ -422,7 +422,7 @@ impl ResponsePanel {
             )
     }
 
-    fn text_block(t: &Tokens, id: &'static str, text: SharedString) -> Stateful<Div> {
+    fn text_block(t: &Tokens, id: &'static str, text: &Highlighted) -> Stateful<Div> {
         div()
             .id(id)
             .p(spacing::MD)
@@ -431,7 +431,7 @@ impl ResponsePanel {
             .font_family("monospace")
             .text_size(font_size::SM)
             .text_color(t.text)
-            .child(text)
+            .child(text.element(t))
     }
 
     fn headers(t: &Tokens, headers: &[(String, String)]) -> Div {
@@ -676,25 +676,22 @@ fn describe_error(error: &RequestError) -> (&'static str, &'static str) {
     }
 }
 
-/// Pretty-prints JSON and otherwise shows the bytes as text, cut off at
-/// [`MAX_SHOWN_BYTES`].
-fn display_text(bytes: &[u8], truncated: bool) -> SharedString {
-    let mut text = match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) if !truncated => serde_json::to_string_pretty(&value)
-            .unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned()),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
-    };
-    if text.len() > MAX_SHOWN_BYTES {
-        let mut end = MAX_SHOWN_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str("\n… (cut off; the panel shows the first 256 KB)");
-    } else if truncated {
-        text.push_str("\n… (cut off; only the first 1 MB of the response was kept)");
+/// Formats and colours JSON (also JSON that was cut off) and otherwise
+/// shows the bytes as text. At most [`MAX_SHOWN_BYTES`] of the body are shown.
+fn display_text(bytes: &[u8], truncated: bool) -> Highlighted {
+    let text = String::from_utf8_lossy(bytes);
+    let mut end = text.len().min(MAX_SHOWN_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
-    text.into()
+    let shown = Highlighted::format(&text[..end]);
+    if end < text.len() {
+        shown.with_note("\n… (cut off; the panel shows the first 256 KB)")
+    } else if truncated {
+        shown.with_note("\n… (cut off; only the first 1 MB of the response was kept)")
+    } else {
+        shown
+    }
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -809,13 +806,15 @@ mod tests {
     #[test]
     fn json_is_pretty_printed_in_order_and_other_text_is_kept() {
         assert_eq!(
-            display_text(br#"{"b":1,"a":2}"#, false).as_ref(),
+            display_text(br#"{"b":1,"a":2}"#, false).text.as_ref(),
             "{\n  \"b\": 1,\n  \"a\": 2\n}"
         );
-        assert_eq!(display_text(b"a=1&b=2", false).as_ref(), "a=1&b=2");
-        assert!(display_text(b"{\"a\":", true).ends_with("was kept)"));
+        assert_eq!(display_text(b"a=1&b=2", false).text.as_ref(), "a=1&b=2");
+        let cut = display_text(b"{\"a\":[1,", true);
+        assert!(cut.text.starts_with("{\n  \"a\": [\n    1,"));
+        assert!(cut.text.ends_with("was kept)"));
         let big = "x".repeat(MAX_SHOWN_BYTES + 10);
-        assert!(display_text(big.as_bytes(), false).len() < big.len() + 100);
+        assert!(display_text(big.as_bytes(), false).text.len() < big.len() + 100);
     }
 
     #[test]

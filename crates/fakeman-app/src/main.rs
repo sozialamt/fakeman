@@ -2,6 +2,7 @@
 
 mod assets;
 mod editor;
+mod json_view;
 mod mapping;
 mod prefs;
 mod response;
