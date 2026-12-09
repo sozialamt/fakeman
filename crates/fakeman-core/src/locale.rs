@@ -83,7 +83,7 @@ impl Locale {
     /// The English name shown in the UI.
     pub fn label(self) -> &'static str {
         match self {
-            Locale::En => "English",
+            Locale::En => "English (US)",
             Locale::ArSa => "Arabic (Saudi Arabia)",
             Locale::CyGb => "Welsh",
             Locale::DeDe => "German",

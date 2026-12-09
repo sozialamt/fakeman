@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod editor;
 mod mapping;
 mod prefs;
@@ -11,10 +12,10 @@ mod transfer;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
+use assets::FakemanAssets;
 use editor::{RequestEditor, RequestTab};
 use fakeman_core::Endpoint;
 use fakeman_store::{EndpointId, Store};
-use gpui_kit::assets::AllAssets;
 use gpui_kit::component::{
     Icon, IconName, TitleBar, WindowExt as _,
     button::ButtonVariant,
@@ -1238,55 +1239,59 @@ fn open_store() -> (Store, Option<String>) {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(AllAssets).run(|cx| {
-        gpui_kit::init(cx);
-        let prefs_path = Prefs::default_path();
-        let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
-        tokens_for(prefs.theme).install(cx);
-        let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
-            ("cmd-n", "cmd-d", "cmd-enter", "cmd-s")
-        } else {
-            ("ctrl-n", "ctrl-d", "ctrl-enter", "ctrl-s")
-        };
-        cx.bind_keys([
-            KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
-            KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
-            KeyBinding::new(send, SendRequest, Some("Fakeman")),
-            KeyBinding::new("escape", CancelRun, Some("Fakeman")),
-            KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
-        ]);
+    gpui_kit::application()
+        .with_assets(FakemanAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            let prefs_path = Prefs::default_path();
+            let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
+            tokens_for(prefs.theme).install(cx);
+            let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-d", "cmd-enter", "cmd-s")
+            } else {
+                ("ctrl-n", "ctrl-d", "ctrl-enter", "ctrl-s")
+            };
+            cx.bind_keys([
+                KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
+                KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
+                KeyBinding::new(send, SendRequest, Some("Fakeman")),
+                KeyBinding::new("escape", CancelRun, Some("Fakeman")),
+                KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
+            ]);
 
-        let (store, mut startup_error) = open_store();
-        let state = match AppState::load(store) {
-            Ok(state) => state,
-            Err(err) => {
-                startup_error = Some(format!("{err:#}"));
-                AppState::load(Store::open_in_memory().expect("an in-memory database always opens"))
+            let (store, mut startup_error) = open_store();
+            let state = match AppState::load(store) {
+                Ok(state) => state,
+                Err(err) => {
+                    startup_error = Some(format!("{err:#}"));
+                    AppState::load(
+                        Store::open_in_memory().expect("an in-memory database always opens"),
+                    )
                     .expect("an empty database always loads")
-            }
-        };
-        let state = cx.new(|_| state);
+                }
+            };
+            let state = cx.new(|_| state);
 
-        let mut options = TitleBar::window_options();
-        if let Some(titlebar) = options.titlebar.as_mut() {
-            titlebar.title = Some("fakeman".into());
-        }
-        let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
-        options.window_bounds = Some(
-            prefs
-                .window
-                .and_then(|saved| saved.to_window_bounds(&displays))
-                .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
-        );
-
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            if let Some(message) = startup_error.take() {
-                window.push_notification(Notification::error(message).title("Database"), cx);
+            let mut options = TitleBar::window_options();
+            if let Some(titlebar) = options.titlebar.as_mut() {
+                titlebar.title = Some("fakeman".into());
             }
-            cx.new(|cx| {
-                FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+            let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
+            options.window_bounds = Some(
+                prefs
+                    .window
+                    .and_then(|saved| saved.to_window_bounds(&displays))
+                    .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+            );
+
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                if let Some(message) = startup_error.take() {
+                    window.push_notification(Notification::error(message).title("Database"), cx);
+                }
+                cx.new(|cx| {
+                    FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+                })
             })
-        })
-        .expect("failed to open the fakeman window");
-    });
+            .expect("failed to open the fakeman window");
+        });
 }

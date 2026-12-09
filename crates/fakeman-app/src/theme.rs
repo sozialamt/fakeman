@@ -33,6 +33,7 @@ pub mod spacing {
 pub mod corner {
     use gpui_kit::{Pixels, px};
 
+    pub const XS: Pixels = px(2.);
     pub const SM: Pixels = px(4.);
     pub const MD: Pixels = px(6.);
 }
@@ -59,6 +60,8 @@ pub mod dim {
     pub const EDITOR_SETTING_WIDTH: Pixels = px(240.);
     pub const PICKER_MENU_WIDTH: Pixels = px(320.);
     pub const LOCALE_PICKER_WIDTH: Pixels = px(200.);
+    pub const FLAG_WIDTH: Pixels = px(18.);
+    pub const FLAG_HEIGHT: Pixels = px(12.);
     pub const METHOD_TAG_WIDTH: Pixels = px(38.);
     pub const LOGO: Pixels = px(22.);
     pub const ACCENT_LINE: Pixels = px(2.);

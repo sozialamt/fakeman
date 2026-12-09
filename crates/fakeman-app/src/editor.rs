@@ -63,12 +63,35 @@ impl SelectItem for LocaleOption {
     }
 
     fn display_title(&self) -> Option<AnyElement> {
-        Some(div().truncate().child(self.0.label()).into_any_element())
+        Some(locale_label(self.0, false).into_any_element())
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        locale_label(self.0, true)
     }
 
     fn value(&self) -> &Self::Value {
         &self.0
     }
+}
+
+/// A locale's flag and name, with its code too when `with_code` is set.
+fn locale_label(locale: Locale, with_code: bool) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap(spacing::SM)
+        .items_center()
+        .child(
+            img(crate::assets::flag_path(locale))
+                .flex_none()
+                .w(dim::FLAG_WIDTH)
+                .h(dim::FLAG_HEIGHT)
+                .rounded(corner::XS),
+        )
+        .child(div().truncate().child(locale.label()))
+        .when(with_code, |this| {
+            this.child(div().opacity(0.6).child(locale.code()))
+        })
 }
 
 type LocaleOptions = SearchableVec<LocaleOption>;
