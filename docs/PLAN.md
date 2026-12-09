@@ -321,7 +321,7 @@ Each phase lists its deliverable and how it is verified.
 ### Later (post-v1 backlog)
 
 - ~~Other HTTP methods and query parameters.~~ Done: see below.
-- Custom templates (`"{{person.firstName}}-{{number.int}}"`).
+- ~~Custom templates (`"{{person.firstName}}-{{number.int}}"`).~~ Done: see below.
 - "Stop on first error" for batches.
 - Request history persisted in SQLite.
 - Environments and variables (`{{baseUrl}}`), per-field locale (the locale is per endpoint today).
@@ -334,6 +334,15 @@ Each phase lists its deliverable and how it is verified.
 - `Payload` now records the `method` and the full `url` sent, and `body` is an `Option<SentBody { value, encoded }>`. The response panel's "Sent request" tab shows the request line above the body.
 - The store keeps query parameters in a `query_params` table shaped like `fields` (migration `0003_query_params.sql`).
 - UI: the method badge in the URL bar is a dropdown. A **Params** tab before Body reuses the field table. The Body tab notes when the method sends no body. Sidebar and tab tags show each endpoint's method in its colour.
+
+### Text templates (after v1)
+
+- A generator, `template.string` (category "Template", label "Text template"), with one parameter of the new kind `ParamKind::Template`. Its text holds `{{generator.key}}` placeholders, each replaced by that generator's value: strings as they are, numbers and booleans as text, `null` as nothing. Literal text, a lone `{` and a lone `}` are kept.
+- A placeholder can set parameters after the key as `name=value`, separated by spaces: `{{number.int min=1000 max=9999}}`. A value is read as JSON when it parses (`5`, `true`, `"two words"`), otherwise as plain text.
+- The template is checked as the generator's parameter check, so the editor and the runner reject it before anything is sent: an unclosed `{{`, an empty `{{}}`, an unknown key, a nested `template.string`, a malformed `name=value`, an unknown parameter name, or an invalid parameter value (`{{number.int min=9 max=1}}`).
+- Placeholders use the field's `GenContext`, so they follow the seed and the data language.
+- The editor shows a template parameter across the whole row, with a one-line syntax hint.
+- `FAKEMAN_DB` points the app at another database file, with `settings.json` next to it.
 
 ## 5. Risks
 

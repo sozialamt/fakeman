@@ -173,6 +173,8 @@ struct ParamInput {
     input: TextInput,
     label: &'static str,
     error: Option<&'static str>,
+    /// A template parameter: shown across the whole row with a syntax hint.
+    template: bool,
 }
 
 struct FieldRow {
@@ -441,6 +443,7 @@ impl RequestEditor {
                     input,
                     label: param.label,
                     error: None,
+                    template: matches!(param.kind, ParamKind::Template { .. }),
                 }
             })
             .collect()
@@ -667,7 +670,9 @@ fn parse_parameter(kind: ParamKind, text: &str) -> Result<Value, &'static str> {
             .parse::<bool>()
             .map(Value::Bool)
             .map_err(|_| "Enter true or false."),
-        ParamKind::String { .. } | ParamKind::DateTime { .. } => Ok(Value::from(text)),
+        ParamKind::String { .. } | ParamKind::Template { .. } | ParamKind::DateTime { .. } => {
+            Ok(Value::from(text))
+        }
     }
 }
 
@@ -905,7 +910,13 @@ impl RequestEditor {
                         .pr(spacing::MD)
                         .pb(spacing::MD)
                         .children(row.params.iter().map(|param| {
-                            setting(t, param.label, param.input.render(), param.error)
+                            let setting =
+                                setting(t, param.label, param.input.render(), param.error);
+                            if param.template {
+                                setting.w_full().child(note_text(t, TEMPLATE_HINT))
+                            } else {
+                                setting
+                            }
                         })),
                 )
             })
@@ -1096,6 +1107,9 @@ fn setting(t: &Tokens, label: &'static str, input: Input, error: Option<&'static
         .child(input.w_full())
         .when_some(error, |view, error| view.child(error_text(t, error)))
 }
+
+const TEMPLATE_HINT: &str = "Write {{generator.key}} where a generated value goes, for example \
+     {{person.firstName}}. Set options with name=value: {{number.int min=1 max=99}}.";
 
 fn note_text(t: &Tokens, text: &'static str) -> Div {
     div()

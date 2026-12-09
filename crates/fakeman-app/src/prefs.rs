@@ -91,10 +91,9 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    /// `settings.json` in the same folder as the database.
-    pub fn default_path() -> Option<PathBuf> {
-        let db = fakeman_store::default_db_path().ok()?;
-        Some(db.with_file_name(FILE_NAME))
+    /// `settings.json` in the same folder as the database at `db`.
+    pub fn path_next_to(db: &Path) -> PathBuf {
+        db.with_file_name(FILE_NAME)
     }
 
     /// Reads the preferences, falling back to the defaults on any problem.

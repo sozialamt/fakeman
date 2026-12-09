@@ -61,6 +61,7 @@ const PLAN_KEYS: &[&str] = &[
     "static.number",
     "static.boolean",
     "static.null",
+    "template.string",
 ];
 
 #[test]
@@ -155,7 +156,7 @@ fn categories_group_the_whole_catalog_in_order() {
         names,
         [
             "Person", "Internet", "Phone", "Location", "Company", "Lorem", "Number", "Datatype",
-            "Date", "Finance", "Static"
+            "Date", "Finance", "Static", "Template"
         ]
     );
     let flattened: Vec<&str> = groups
@@ -408,4 +409,78 @@ fn the_locale_changes_the_generated_names() {
     );
     assert_ne!(names(crate::Locale::En), names(crate::Locale::DeDe));
     assert_eq!(names(crate::Locale::DeDe), names(crate::Locale::DeDe));
+}
+
+fn template(text: &str, seed: u64) -> Result<Value, GeneratorError> {
+    gen_with("template.string", json!({ "template": text }), seed)
+}
+
+fn template_error(text: &str) -> String {
+    match template(text, 0) {
+        Err(GeneratorError::InvalidParam { param, reason, .. }) => {
+            assert_eq!(param, "template");
+            reason
+        }
+        other => panic!("expected an invalid template, got {other:?}"),
+    }
+}
+
+#[test]
+fn templates_fill_placeholders_and_keep_the_text_around_them() {
+    for seed in 0..20 {
+        let value = template(
+            "ORD-{{number.int min=1000 max=9999}}/{{datatype.boolean}}",
+            seed,
+        )
+        .unwrap();
+        let text = value.as_str().unwrap();
+        let (number, flag) = text
+            .strip_prefix("ORD-")
+            .and_then(|rest| rest.split_once('/'))
+            .unwrap();
+        assert!(
+            (1000..=9999).contains(&number.parse::<i64>().unwrap()),
+            "{text}"
+        );
+        assert!(flag == "true" || flag == "false", "{text}");
+    }
+    assert_eq!(
+        template("plain { text }", 0).unwrap(),
+        json!("plain { text }")
+    );
+    assert_eq!(template("", 0).unwrap(), json!(""));
+    assert_eq!(template("[{{ static.null }}]", 0).unwrap(), json!("[]"));
+    assert_eq!(
+        template(r#"{{static.string value="a \"b\" c"}}!"#, 0).unwrap(),
+        json!(r#"a "b" c!"#)
+    );
+    assert_eq!(
+        template("{{static.string value=abc}}", 0).unwrap(),
+        json!("abc")
+    );
+}
+
+#[test]
+fn templates_follow_the_seed_and_the_locale() {
+    let text = "{{person.firstName}} {{person.lastName}}";
+    assert_eq!(template(text, 7).unwrap(), template(text, 7).unwrap());
+    let mut japanese = ctx(1).with_locale(crate::Locale::JaJp);
+    let value = generate(
+        &GeneratorRef::with_params("template.string", json!({ "template": text })),
+        &mut japanese,
+    )
+    .unwrap();
+    assert!(!value.as_str().unwrap().is_ascii(), "{value}");
+}
+
+#[test]
+fn bad_templates_are_rejected_with_a_reason() {
+    assert!(template_error("a {{person.firstName").contains("without a closing"));
+    assert!(template_error("{{ }}").contains("empty"));
+    assert!(template_error("{{nope.nothing}}").contains("unknown generator `nope.nothing`"));
+    assert!(template_error("{{template.string}}").contains("another template"));
+    assert!(template_error("{{number.int min}}").contains("name=value"));
+    assert!(template_error("{{number.int size=3}}").contains("no parameter `size`"));
+    assert!(template_error("{{number.int min=9 max=1}}").contains("{{number.int}}"));
+    assert!(template_error(r#"{{static.string value="open}}"#).contains("unclosed"));
 }

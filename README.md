@@ -13,9 +13,11 @@ Postman but with fake data. Test your API endpoint with fake data.
 
 On macOS, use Cmd instead of Ctrl.
 
-Endpoints are stored in `fakeman.db`. Window size, split positions and the light or dark theme are stored in `settings.json` in the same folder. On Windows that folder is `%APPDATA%\fakeman`, and on macOS it is `~/Library/Application Support/fakeman`.
+Endpoints are stored in `fakeman.db`. Set the `FAKEMAN_DB` environment variable to a file path to use another database, for example to try something out without touching your data. Window size, split positions and the light or dark theme are stored in `settings.json` in the same folder. On Windows that folder is `%APPDATA%\fakeman`, and on macOS it is `~/Library/Application Support/fakeman`.
 
 The method button at the start of the URL bar switches between GET, POST, PUT, PATCH and DELETE. The **Params** tab adds query parameters, generated like body fields and appended to the URL for every request. GET requests never send a body, and DELETE sends one only when at least one field is enabled.
+
+The **Text template** generator (`template.string`) builds a string from other generators: `ORD-{{number.int min=1000 max=9999}}-{{location.countryCode}}` gives `ORD-7339-BG`. Placeholders are generator keys, with options as `name=value` (quote values with spaces: `value="two words"`).
 
 The **Data language** picker in the Body tab sets the locale of an endpoint's fake data (names, addresses, phone numbers and so on), using the 14 locales of the [`fake`](https://crates.io/crates/fake) crate. Generators with no data for a locale fall back to English.
 
