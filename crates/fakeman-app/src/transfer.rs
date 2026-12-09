@@ -81,6 +81,10 @@ fn fill_defaults(map: &mut Map<String, Value>) {
     for (key, value) in defaults {
         map.entry(key).or_insert(value);
     }
+    // Accept `"get"` as well as `"GET"` in hand-written files.
+    if let Some(Value::String(method)) = map.get_mut("method") {
+        *method = method.trim().to_ascii_uppercase();
+    }
 }
 
 #[cfg(test)]
@@ -94,7 +98,7 @@ mod tests {
         Endpoint {
             id: EndpointId(id),
             name: name.into(),
-            method: Method::Post,
+            method: Method::Put,
             url: "http://localhost:8080/users".into(),
             body_format: BodyFormat::FormUrlEncoded,
             headers: vec![Header {
@@ -106,6 +110,11 @@ mod tests {
                 name: "firstname".into(),
                 generator: GeneratorRef::new("person.firstName"),
                 enabled: true,
+            }],
+            query: vec![Field {
+                name: "page".into(),
+                generator: GeneratorRef::new("number.int"),
+                enabled: false,
             }],
             run: RunSettings {
                 count: 10,
@@ -139,9 +148,12 @@ mod tests {
         assert_eq!(imported[0].name, "Create user");
         assert_eq!(imported[0].fields.len(), 5);
 
-        let minimal = r#"[{"name": "Bare", "fields": []}, {"name": " "}]"#;
+        let minimal = r#"[{"name": "Bare", "fields": []}, {"name": " ", "method": "get"}]"#;
         let imported = from_json(minimal).unwrap();
         assert_eq!(imported[0].url, "");
+        assert_eq!(imported[0].method, Method::Post);
+        assert!(imported[0].query.is_empty());
+        assert_eq!(imported[1].method, Method::Get);
         assert_eq!(imported[0].run.count, 1);
         assert_eq!(imported[0].locale, Locale::En);
         assert_eq!(imported[1].name, "New endpoint");
