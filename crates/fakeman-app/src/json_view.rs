@@ -69,6 +69,22 @@ impl Highlighted {
         self
     }
 
+    /// Puts `heading` and a blank line before the text, keeping its colours.
+    pub fn with_heading(self, heading: &str) -> Self {
+        if self.text.is_empty() {
+            return Self::plain(heading.to_owned());
+        }
+        let shift = heading.len() + 2;
+        Self {
+            text: format!("{heading}\n\n{}", self.text).into(),
+            spans: self
+                .spans
+                .iter()
+                .map(|(range, token)| (range.start + shift..range.end + shift, *token))
+                .collect(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -311,6 +327,20 @@ mod tests {
         assert!(form.spans.is_empty());
         let html = Highlighted::format("<html>{}</html>");
         assert!(html.spans.is_empty());
+    }
+
+    #[test]
+    fn a_heading_shifts_the_colours_with_the_text() {
+        let text = Highlighted::format(r#"{"a":1}"#).with_heading("POST http://x/");
+        assert!(text.text.starts_with("POST http://x/\n\n{"));
+        let key = text
+            .spans
+            .iter()
+            .find(|(_, token)| *token == JsonToken::Key)
+            .unwrap();
+        assert_eq!(&text.text[key.0.clone()], "\"a\"");
+        let bare = Highlighted::plain("").with_heading("GET http://x/?q=1");
+        assert_eq!(bare.text.as_ref(), "GET http://x/?q=1");
     }
 
     #[test]

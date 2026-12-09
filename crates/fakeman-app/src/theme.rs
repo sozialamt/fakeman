@@ -7,6 +7,7 @@
 //! 4/6 px radii) are adapted from Bruno's theme files
 //! (https://github.com/usebruno/bruno, packages/bruno-app/src/themes, MIT).
 
+use fakeman_core::Method;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, rgb};
 
@@ -76,28 +77,11 @@ pub mod dim {
     pub const LOG_NUMBER: Pixels = px(60.);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "v1 sends POST only; the other method colours are kept with the palette"
-)]
-pub enum Method {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
-
-impl Method {
-    pub fn label(self) -> &'static str {
-        match self {
-            Method::Get => "GET",
-            Method::Post => "POST",
-            Method::Put => "PUT",
-            Method::Patch => "PATCH",
-            Method::Delete => "DEL",
-        }
+/// The method name as shown in the narrow sidebar and tab tags, where DELETE is DEL.
+pub fn method_label(method: Method) -> &'static str {
+    match method {
+        Method::Delete => "DEL",
+        method => method.as_str(),
     }
 }
 

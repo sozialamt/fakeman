@@ -51,9 +51,9 @@ pub struct RunRow {
     pub outcome: Outcome,
     /// The response body, formatted and coloured when it is JSON.
     pub body: Option<Highlighted>,
-    /// The request body that was sent, formatted and coloured when it is JSON.
+    /// The request line, then the body that was sent, formatted and coloured when it is JSON.
     pub payload: Option<Highlighted>,
-    /// The sent body on one line, for the run log.
+    /// The sent body on one line for the run log, or the URL when there was no body.
     pub payload_line: SharedString,
 }
 
@@ -66,12 +66,26 @@ impl RunRow {
             .map(|response| display_text(&response.body, response.truncated));
         let payload_line = payload
             .as_ref()
-            .map(|payload| payload.encoded.replace(['\r', '\n'], " "))
+            .map(|payload| match &payload.body {
+                Some(body) => body.encoded.replace(['\r', '\n'], " "),
+                None => payload.url.clone(),
+            })
             .unwrap_or_default();
+        let payload = payload.map(|payload| {
+            let body = payload
+                .body
+                .as_ref()
+                .map_or(b"".as_slice(), |body| body.encoded.as_bytes());
+            display_text(body, false).with_heading(&format!(
+                "{} {}",
+                payload.method.as_str(),
+                payload.url
+            ))
+        });
         Self {
             index,
             body,
-            payload: payload.map(|p| display_text(p.encoded.as_bytes(), false)),
+            payload,
             payload_line: payload_line.into(),
             outcome,
         }
@@ -394,7 +408,7 @@ impl ResponsePanel {
                         DetailTab::Headers,
                         format!("Headers ({})", response.headers.len()),
                     ))
-                    .child(tab(DetailTab::Payload, "Sent payload".into()))
+                    .child(tab(DetailTab::Payload, "Sent request".into()))
                     .child(div().flex_1())
                     .when_some(shown.map(|shown| shown.text), |this, text| {
                         this.child(
@@ -721,7 +735,9 @@ mod tests {
     // shadows the built-in `#[test]`.
     use std::time::Duration;
 
-    use fakeman_core::{ErrorKind, Outcome, Payload, RequestError, Response, RunEvent, RunSummary};
+    use fakeman_core::{
+        ErrorKind, Method, Outcome, Payload, RequestError, Response, RunEvent, RunSummary, SentBody,
+    };
     use serde_json::Value;
 
     use super::{
@@ -746,8 +762,12 @@ mod tests {
         RunEvent::RequestFinished {
             index,
             payload: Some(Payload {
-                body: Value::Null,
-                encoded: format!(r#"{{"firstname":"n{index}"}}"#),
+                method: Method::Post,
+                url: "http://localhost/users".into(),
+                body: Some(SentBody {
+                    value: Value::Null,
+                    encoded: format!(r#"{{"firstname":"n{index}"}}"#),
+                }),
             }),
             outcome: outcome(status),
         }

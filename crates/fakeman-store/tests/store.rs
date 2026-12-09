@@ -41,6 +41,12 @@ fn filled(store: &mut Store, name: &str) -> EndpointRecord {
         header("Authorization", "Bearer abc", true),
         header("X-Debug", "1", false),
     ];
+    endpoint.method = "GET".into();
+    endpoint.query = vec![
+        field("q", "person.firstName", json!({}), true),
+        field("page", "number.int", json!({ "min": 1, "max": 9 }), false),
+        field("q", "location.city", json!({}), true),
+    ];
     store.save(&endpoint).unwrap();
     endpoint
 }
@@ -74,6 +80,7 @@ fn create_uses_defaults() {
     assert_eq!(endpoint.run_count, 1);
     assert_eq!(endpoint.delay_ms, 0);
     assert!(endpoint.fields.is_empty() && endpoint.headers.is_empty());
+    assert!(endpoint.query.is_empty());
     assert!(!endpoint.created_at.is_empty());
 }
 
@@ -100,6 +107,7 @@ fn save_replaces_fields_and_headers() {
         field("firstname", "person.firstName", json!({}), true),
     ];
     endpoint.headers.clear();
+    endpoint.query.truncate(1);
     endpoint.name = "Signup v2".into();
     store.save(&endpoint).unwrap();
 
@@ -107,6 +115,7 @@ fn save_replaces_fields_and_headers() {
     assert_eq!(loaded.name, "Signup v2");
     assert_eq!(loaded.fields, endpoint.fields);
     assert!(loaded.headers.is_empty());
+    assert_eq!(loaded.query, endpoint.query);
 }
 
 #[test]
@@ -198,13 +207,17 @@ fn duplicate_is_a_deep_copy_after_the_original() {
     assert_eq!(copy.locale, "de_DE");
     assert_eq!(copy.fields, original.fields);
     assert_eq!(copy.headers, original.headers);
+    assert_eq!(copy.method, "GET");
+    assert_eq!(copy.query, original.query);
     assert_eq!(names(&store), ["First", "Signup", "Signup copy", "Last"]);
 
     let mut edited = copy.clone();
     edited.fields.truncate(1);
     edited.headers.clear();
+    edited.query.clear();
     store.save(&edited).unwrap();
     let reloaded = store.get_endpoint(original.id).unwrap();
+    assert_eq!(reloaded.query, original.query);
     assert_eq!(reloaded.fields, original.fields);
     assert_eq!(reloaded.headers, original.headers);
 }
@@ -220,10 +233,12 @@ fn delete_cascades_to_fields_and_headers() {
     let raw = Connection::open(&path).unwrap();
     assert_eq!(count(&raw, "fields", doomed.id), 4);
     assert_eq!(count(&raw, "headers", doomed.id), 2);
+    assert_eq!(count(&raw, "query_params", doomed.id), 3);
 
     store.delete(doomed.id).unwrap();
     assert_eq!(count(&raw, "fields", doomed.id), 0);
     assert_eq!(count(&raw, "headers", doomed.id), 0);
+    assert_eq!(count(&raw, "query_params", doomed.id), 0);
     assert_eq!(count(&raw, "fields", kept.id), 4);
     assert_eq!(count(&raw, "headers", kept.id), 2);
 }
@@ -312,6 +327,7 @@ fn opens_a_v1_database() {
         [field("id", "datatype.uuid", json!({}), true)]
     );
     assert_eq!(legacy.headers, [header("Accept", "*/*", false)]);
+    assert!(legacy.query.is_empty());
 }
 
 #[test]

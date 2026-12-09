@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use fakeman_core::Endpoint;
+use fakeman_core::{Endpoint, Method};
 use fakeman_store::{EndpointId, EndpointSummary, Store};
 use gpui_kit::{Context, EventEmitter, Task};
 
@@ -231,6 +231,19 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Changes the draft's HTTP method; the caller schedules the save.
+    pub fn set_method(&mut self, method: Method) {
+        let Some(draft) = self.draft.as_mut().filter(|d| d.method != method) else {
+            return;
+        };
+        draft.method = method;
+        let id = draft.id.0;
+        if let Some(summary) = self.endpoints.iter_mut().find(|e| e.id == id) {
+            summary.method = method.as_str().to_owned();
+        }
+        self.dirty = true;
+    }
+
     /// Marks edits to the selected endpoint dirty. The caller schedules the save.
     pub fn edit_draft(&mut self, id: EndpointId, edit: impl FnOnce(&mut Endpoint)) -> bool {
         let Some(draft) = self.draft.as_mut().filter(|draft| draft.id.0 == id) else {
@@ -276,6 +289,7 @@ impl AppState {
             && let Some(summary) = endpoints.iter_mut().find(|e| e.id == draft.id.0)
         {
             summary.url = draft.url.clone();
+            summary.method = draft.method.as_str().to_owned();
         }
         self.endpoints = endpoints;
         Ok(())
@@ -335,6 +349,8 @@ mod tests {
         state.delete(seed).unwrap();
         state.select(copy).unwrap();
         state.set_url("https://example.com/copy2");
+        state.set_method(Method::Patch);
+        assert_eq!(state.endpoints()[1].method, "PATCH");
         state.flush().unwrap();
         drop(state);
 
@@ -345,6 +361,7 @@ mod tests {
             urls,
             ["https://example.com/new", "https://example.com/copy2"]
         );
+        assert_eq!(state.endpoints()[1].method, "PATCH");
     }
 
     #[test]

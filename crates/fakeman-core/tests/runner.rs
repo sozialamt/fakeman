@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use fakeman_core::{
     BodyError, BodyFormat, CancellationToken, ErrorKind, Field, GeneratorError, GeneratorRef,
-    Header, Locale, RunError, RunEvent, RunEvents, RunRequest, RunSettings, RunSummary, Runner,
-    RunnerConfig,
+    Header, Locale, Method, QueryError, RunError, RunEvent, RunEvents, RunRequest, RunSettings,
+    RunSummary, Runner, RunnerConfig,
 };
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -32,6 +32,7 @@ fn header(key: &str, value: &str, enabled: bool) -> Header {
 
 fn request(url: String, format: BodyFormat, count: u32, delay_ms: u64) -> RunRequest {
     RunRequest {
+        method: Method::Post,
         url,
         body_format: format,
         headers: vec![
@@ -43,6 +44,7 @@ fn request(url: String, format: BodyFormat, count: u32, delay_ms: u64) -> RunReq
             field("id", "datatype.uuid"),
             field("address.city", "location.city"),
         ],
+        query: Vec::new(),
         run: RunSettings { count, delay_ms },
         locale: Default::default(),
     }
@@ -131,17 +133,15 @@ fn sends_distinct_bodies(format: BodyFormat, expected_type: &str) {
         assert_eq!(sent.headers["content-type"], expected_type);
         assert_eq!(sent.headers["authorization"], "Bearer secret");
         assert!(!sent.headers.contains_key("x-disabled"));
-        assert_eq!(
-            String::from_utf8(sent.body.clone()).unwrap(),
-            payload.encoded
-        );
+        let body = payload.body.as_ref().unwrap();
+        assert_eq!(String::from_utf8(sent.body.clone()).unwrap(), body.encoded);
         let decoded: Value = match format {
             BodyFormat::Json => serde_json::from_slice(&sent.body).unwrap(),
             BodyFormat::FormUrlEncoded => form_urlencoded::parse(&sent.body)
                 .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
                 .collect(),
         };
-        assert_eq!(decoded, payload.body);
+        assert_eq!(decoded, body.value);
     }
 }
 
@@ -173,7 +173,7 @@ fn json_bodies_nest_dotted_names_and_form_bodies_keep_them_flat() {
         let RunEvent::RequestFinished { payload, .. } = &events[1].1 else {
             panic!("expected RequestFinished");
         };
-        let body = &payload.as_ref().unwrap().body;
+        let body = &payload.as_ref().unwrap().body.as_ref().unwrap().value;
         match format {
             BodyFormat::Json => assert!(body["address"]["city"].is_string()),
             BodyFormat::FormUrlEncoded => assert!(body["address.city"].is_string()),
@@ -475,4 +475,106 @@ fn the_request_locale_is_used_for_sent_bodies() {
         let name = body["firstname"].as_str().unwrap();
         assert!(!name.is_ascii(), "expected a Japanese name, got {name}");
     }
+}
+
+/// Mounts a mock that answers `verb` on `/items` with 204.
+fn items_server(rt: &Runtime, verb: &str) -> MockServer {
+    rt.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method(verb))
+            .and(path("/items"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        server
+    })
+}
+
+#[test]
+fn get_requests_send_generated_query_parameters_and_no_body() {
+    let rt = Runtime::new().unwrap();
+    let server = items_server(&rt, "GET");
+    let runner = Runner::new().unwrap();
+    let mut request = request(
+        format!("{}/items?fixed=1", server.uri()),
+        BodyFormat::Json,
+        2,
+        0,
+    );
+    request.method = Method::Get;
+    request
+        .headers
+        .push(header("Content-Type", "text/plain", true));
+    request.query = vec![field("q", "person.firstName"), field("id", "datatype.uuid")];
+    let events = collect(runner.run(request, CancellationToken::new()).unwrap());
+    assert_eq!(summary(&events).succeeded, 2);
+
+    let requests = received(&rt, &server);
+    assert_eq!(requests.len(), 2);
+    for (sent, (_, event)) in requests.iter().zip(&events[1..3]) {
+        let RunEvent::RequestFinished { payload, .. } = event else {
+            panic!("expected RequestFinished, got {event:?}");
+        };
+        let payload = payload.as_ref().unwrap();
+        assert!(payload.body.is_none());
+        let query = sent.url.query().unwrap();
+        assert!(payload.url.ends_with(&format!("/items?{query}")));
+        assert!(sent.body.is_empty());
+        assert!(!sent.headers.contains_key("content-type"));
+        let pairs: Vec<_> = sent
+            .url
+            .query_pairs()
+            .map(|(k, _)| k.into_owned())
+            .collect();
+        assert_eq!(pairs, ["fixed", "q", "id"]);
+    }
+    assert_ne!(
+        requests[0].url, requests[1].url,
+        "each send rolls new values"
+    );
+}
+
+#[test]
+fn put_patch_and_delete_use_their_method() {
+    let rt = Runtime::new().unwrap();
+    let runner = Runner::new().unwrap();
+    for (verb, method, has_body) in [
+        ("PUT", Method::Put, true),
+        ("PATCH", Method::Patch, true),
+        ("DELETE", Method::Delete, false),
+    ] {
+        let server = items_server(&rt, verb);
+        let mut request = request(format!("{}/items", server.uri()), BodyFormat::Json, 1, 0);
+        request.method = method;
+        if !has_body {
+            request.fields.clear();
+        }
+        let events = collect(runner.run(request, CancellationToken::new()).unwrap());
+        assert_eq!(summary(&events).succeeded, 1, "{verb}");
+        let sent = &received(&rt, &server)[0];
+        assert_eq!(!sent.body.is_empty(), has_body, "{verb}");
+        assert_eq!(
+            sent.headers.contains_key("content-type"),
+            has_body,
+            "{verb}"
+        );
+    }
+}
+
+#[test]
+fn get_ignores_invalid_body_fields_but_checks_query_names() {
+    let runner = Runner::new().unwrap();
+    let mut request = request("http://127.0.0.1:9/items".into(), BodyFormat::Json, 1, 0);
+    request.method = Method::Get;
+    request.fields = vec![field("", "nope.nothing")];
+    assert!(
+        runner
+            .run(request.clone(), CancellationToken::new())
+            .is_ok()
+    );
+    request.query = vec![field("", "person.firstName")];
+    assert_eq!(
+        runner.run(request, CancellationToken::new()).unwrap_err(),
+        RunError::Query(QueryError::EmptyName)
+    );
 }
