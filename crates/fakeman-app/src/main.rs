@@ -914,14 +914,16 @@ impl FakemanWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        // A custom size: the named sizes set a fixed height, which would override `h_full`
-        // and leave the button at the top of the request line. This one only sets padding.
+        // The dropdown wraps the button in a popover element of its own, so `h_full` would
+        // resolve against that wrapper rather than the request line. The button gets the
+        // line's inner height (inside its 1px borders) instead, and a custom size, since the
+        // named sizes set a fixed height of their own.
         Button::new("method")
             .ghost()
             .with_size(Size::Size(px(0.)))
             .rounded(ButtonRounded::None)
-            .w_full()
-            .h_full()
+            .w(dim::METHOD_SELECT_WIDTH)
+            .h(dim::REQUEST_LINE_HEIGHT - px(2.))
             .accessibility_label("HTTP method")
             .child(
                 h_flex()
@@ -985,10 +987,11 @@ impl FakemanWindow {
                     .border_1()
                     .border_color(t.border_strong)
                     .child(
-                        div()
+                        h_flex()
                             .w(dim::METHOD_SELECT_WIDTH)
                             .h_full()
                             .flex_none()
+                            .items_center()
                             .border_r_1()
                             .border_color(t.border_strong)
                             .child(self.method_picker(t, method, cx)),
