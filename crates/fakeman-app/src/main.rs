@@ -1,21 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod editor;
 mod mapping;
 mod state;
 mod theme;
 
-use fakeman_core::{BodyFormat, Endpoint};
+use editor::{RequestEditor, RequestTab};
+use fakeman_core::Endpoint;
 use fakeman_store::{EndpointId, Store};
 use gpui_kit::assets::AllAssets;
 use gpui_kit::component::{
     Icon, IconName, TitleBar, WindowExt as _,
     button::ButtonVariant,
-    checkbox::Checkbox,
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenuItem},
     notification::Notification,
-    radio::Radio,
     resizable::{h_resizable, resizable_panel, v_resizable},
     tooltip::Tooltip,
     v_flex,
@@ -28,13 +28,6 @@ use theme::{ActiveTokens as _, Method, Tokens, corner, dim, font_size, spacing};
 const WORKSPACE: &str = "My Workspace";
 
 actions!(fakeman, [NewEndpoint, DuplicateEndpoint]);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RequestTab {
-    Body,
-    Headers,
-    Run,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
@@ -56,6 +49,7 @@ struct FakemanWindow {
     rename: Option<Rename>,
     shown: Option<EndpointId>,
     request_tab: RequestTab,
+    editor: Option<Entity<RequestEditor>>,
     sidebar_view: SidebarView,
     _subscriptions: Vec<Subscription>,
 }
@@ -100,15 +94,16 @@ impl FakemanWindow {
             rename: None,
             shown: None,
             request_tab: RequestTab::Body,
+            editor: None,
             sidebar_view: SidebarView::Collections,
             _subscriptions: subscriptions,
         };
-        this.sync_url(window, cx);
+        this.sync_editor(window, cx);
         this
     }
 
     /// Runs a state change, reports a failure as a notification, and points
-    /// the URL input at the endpoint that is selected afterwards.
+    /// the editor at the endpoint that is selected afterwards.
     fn update_state<R>(
         &mut self,
         window: &mut Window,
@@ -120,7 +115,7 @@ impl FakemanWindow {
             cx.notify();
             result
         });
-        self.sync_url(window, cx);
+        self.sync_editor(window, cx);
         result
             .map_err(|err| {
                 window.push_notification(
@@ -131,15 +126,22 @@ impl FakemanWindow {
             .ok()
     }
 
-    fn sync_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         if state.selected() == self.shown {
             return;
         }
         self.shown = state.selected();
-        let url = state.draft().map(|d| d.url.clone()).unwrap_or_default();
+        let draft = state.draft().cloned();
+        let url = draft
+            .as_ref()
+            .map(|draft| draft.url.clone())
+            .unwrap_or_default();
         self.url
             .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.editor = draft.as_ref().map(|draft| {
+            cx.new(|cx| RequestEditor::new(self.state.clone(), draft, self.request_tab, window, cx))
+        });
         cx.notify();
     }
 
@@ -807,6 +809,9 @@ impl FakemanWindow {
                 .when(!active, |this| this.hover(|s| s.text_color(t.text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_tab = tab;
+                    if let Some(editor) = &this.editor {
+                        editor.update(cx, |editor, cx| editor.show(tab, cx));
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -835,198 +840,6 @@ impl FakemanWindow {
                 Some(draft.headers.len()),
             ))
             .child(tab(RequestTab::Run, "Run", None))
-    }
-
-    fn table_row(t: &Tokens, check: AnyElement, key: AnyElement, value: AnyElement) -> Div {
-        h_flex()
-            .h(dim::ROW_HEIGHT)
-            .border_b_1()
-            .border_color(t.border)
-            .text_size(font_size::BASE)
-            .child(
-                div()
-                    .w(dim::CHECK_COLUMN)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(check),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .px(spacing::MD)
-                    .flex()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(key),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .px(spacing::MD)
-                    .flex()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(value),
-            )
-            .child(div().w(dim::TRAILING_COLUMN).h_full())
-    }
-
-    fn table_header(t: &Tokens, value_label: &'static str) -> impl IntoElement {
-        Self::table_row(
-            t,
-            div().into_any_element(),
-            div().child("Key").into_any_element(),
-            div().child(value_label).into_any_element(),
-        )
-        .text_color(t.text_muted)
-        .font_weight(FontWeight::MEDIUM)
-    }
-
-    fn placeholder_row(t: &Tokens, value_label: &'static str) -> impl IntoElement {
-        Self::table_row(
-            t,
-            div().into_any_element(),
-            div().child("Key").into_any_element(),
-            div().child(value_label).into_any_element(),
-        )
-        .text_color(t.text_subtle)
-    }
-
-    fn table(t: &Tokens) -> Div {
-        v_flex()
-            .border_t_1()
-            .border_l_1()
-            .border_r_1()
-            .border_color(t.border)
-    }
-
-    fn body_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let format_radio = |format: BodyFormat, id: &'static str, label: &'static str| {
-            Radio::new(id)
-                .label(label)
-                .checked(draft.body_format == format)
-        };
-
-        let rows = draft.fields.iter().enumerate().map(|(ix, field)| {
-            let text = if field.enabled { t.text } else { t.text_subtle };
-            Self::table_row(
-                t,
-                Checkbox::new(("field-enabled", ix))
-                    .checked(field.enabled)
-                    .into_any_element(),
-                div()
-                    .text_color(text)
-                    .child(field.name.clone())
-                    .into_any_element(),
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .text_color(text)
-                    .child(mapping::generator_display(&field.generator).into_owned())
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(dim::ICON_SM)
-                            .text_color(t.text_subtle),
-                    )
-                    .into_any_element(),
-            )
-        });
-
-        v_flex()
-            .gap(spacing::LG)
-            .child(
-                h_flex()
-                    .gap(spacing::XL)
-                    .items_center()
-                    .text_size(font_size::BASE)
-                    .child(format_radio(
-                        BodyFormat::FormUrlEncoded,
-                        "format-form",
-                        "x-www-form-urlencoded",
-                    ))
-                    .child(format_radio(BodyFormat::Json, "format-raw", "raw"))
-                    .when(draft.body_format == BodyFormat::Json, |this| {
-                        this.child(
-                            h_flex()
-                                .gap(spacing::XS)
-                                .items_center()
-                                .text_color(t.link)
-                                .child("JSON")
-                                .child(Icon::new(IconName::ChevronDown).size(dim::ICON_SM)),
-                        )
-                    }),
-            )
-            .child(
-                Self::table(t)
-                    .child(Self::table_header(t, "Fake data"))
-                    .children(rows)
-                    .child(Self::placeholder_row(t, "Fake data")),
-            )
-    }
-
-    fn headers_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let rows = draft.headers.iter().enumerate().map(|(ix, header)| {
-            Self::table_row(
-                t,
-                Checkbox::new(("header-enabled", ix))
-                    .checked(header.enabled)
-                    .into_any_element(),
-                div().child(header.key.clone()).into_any_element(),
-                div().child(header.value.clone()).into_any_element(),
-            )
-            .text_color(if header.enabled {
-                t.text
-            } else {
-                t.text_subtle
-            })
-        });
-        Self::table(t)
-            .child(Self::table_header(t, "Value"))
-            .children(rows)
-            .child(Self::placeholder_row(t, "Value"))
-    }
-
-    fn run_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let setting = |label: &'static str, value: String| {
-            v_flex()
-                .gap(spacing::XS)
-                .child(
-                    div()
-                        .text_size(font_size::SM)
-                        .text_color(t.text_muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .w(px(200.))
-                        .h(dim::CONTROL_HEIGHT)
-                        .px(spacing::MD)
-                        .flex()
-                        .items_center()
-                        .rounded(corner::SM)
-                        .border_1()
-                        .border_color(t.border_strong)
-                        .text_size(font_size::BASE)
-                        .text_color(t.text)
-                        .child(value),
-                )
-        };
-        v_flex()
-            .gap(spacing::LG)
-            .child(setting("Send count", draft.run.count.to_string()))
-            .child(setting(
-                "Delay between requests (ms)",
-                draft.run.delay_ms.to_string(),
-            ))
     }
 
     fn response(&self, t: &Tokens) -> impl IntoElement {
@@ -1128,17 +941,10 @@ impl FakemanWindow {
                 div()
                     .id("request-editor")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .p(spacing::XL)
-                    .map(|this| match self.request_tab {
-                        RequestTab::Body => {
-                            this.child(Self::body_tab(t, &draft).into_any_element())
-                        }
-                        RequestTab::Headers => {
-                            this.child(Self::headers_tab(t, &draft).into_any_element())
-                        }
-                        RequestTab::Run => this.child(Self::run_tab(t, &draft).into_any_element()),
-                    }),
+                    .children(self.editor.iter().cloned()),
             );
 
         v_flex().size_full().bg(t.bg_app).child(tab_strip).child(

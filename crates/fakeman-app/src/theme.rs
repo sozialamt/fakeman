@@ -56,7 +56,8 @@ pub mod dim {
     pub const SEND_WIDTH: Pixels = px(104.);
     pub const SEARCH_WIDTH: Pixels = px(360.);
     pub const CHECK_COLUMN: Pixels = px(36.);
-    pub const TRAILING_COLUMN: Pixels = px(120.);
+    pub const EDITOR_SETTING_WIDTH: Pixels = px(240.);
+    pub const PICKER_MENU_WIDTH: Pixels = px(320.);
     pub const METHOD_TAG_WIDTH: Pixels = px(38.);
     pub const LOGO: Pixels = px(22.);
     pub const ACCENT_LINE: Pixels = px(2.);
@@ -105,11 +106,11 @@ pub struct Tokens {
     pub text_subtle: Hsla,
     pub text_on_accent: Hsla,
     pub brand: Hsla,
-    pub link: Hsla,
     pub send: Hsla,
     pub send_hover: Hsla,
     pub send_divider: Hsla,
     pub success: Hsla,
+    pub error: Hsla,
     pub method_get: Hsla,
     pub method_post: Hsla,
     pub method_put: Hsla,
@@ -139,11 +140,11 @@ impl Tokens {
             text_subtle: hex(0x6b6b6b),
             text_on_accent: hex(0xffffff),
             brand: hex(0xff6c37),
-            link: hex(0x5ca9fb),
             send: hex(0x097bed),
             send_hover: hex(0x0265d2),
             send_divider: rgba(0xffffff40).into(),
             success: hex(0x6bdd9a),
+            error: hex(0xf79a8e),
             method_get: hex(0x6bdd9a),
             method_post: hex(0xffe47e),
             method_put: hex(0x74aef6),

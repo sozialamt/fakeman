@@ -194,6 +194,16 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Marks edits to the selected endpoint dirty. The caller schedules the save.
+    pub fn edit_draft(&mut self, id: EndpointId, edit: impl FnOnce(&mut Endpoint)) -> bool {
+        let Some(draft) = self.draft.as_mut().filter(|draft| draft.id.0 == id) else {
+            return false;
+        };
+        edit(draft);
+        self.dirty = true;
+        true
+    }
+
     /// Writes the draft if it has unsaved changes.
     pub fn flush(&mut self) -> Result<()> {
         self.pending_save = None;
@@ -312,6 +322,41 @@ mod tests {
         assert_eq!(state.draft().unwrap().url, "https://a.test");
         state.select(b).unwrap();
         assert_eq!(state.draft().unwrap().url, "https://b.test");
+    }
+
+    #[test]
+    fn editor_changes_are_saved_when_switching_endpoints() {
+        use fakeman_core::{BodyFormat, GeneratorRef, Header, RunSettings};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fakeman.db");
+        let mut state = AppState::load(Store::open(&path).unwrap()).unwrap();
+        let seeded = state.selected().unwrap();
+        assert!(state.edit_draft(seeded, |draft| {
+            draft.fields.swap(0, 1);
+            draft.fields[0].name = "surname".into();
+            draft.fields[1].generator =
+                GeneratorRef::with_params("static.string", json!({"value": "Sam"}));
+            draft.fields[2].enabled = false;
+            draft.body_format = BodyFormat::FormUrlEncoded;
+            draft.headers.push(Header {
+                key: "Accept".into(),
+                value: "application/json".into(),
+                enabled: false,
+            });
+            draft.run = RunSettings {
+                count: 3,
+                delay_ms: 250,
+            };
+        }));
+        let saved_draft = state.draft().unwrap().clone();
+        state.create().unwrap();
+        assert!(!state.edit_draft(seeded, |_| panic!("edit targeted a closed draft")));
+        drop(state);
+
+        let reopened = AppState::load(Store::open(&path).unwrap()).unwrap();
+        assert_eq!(reopened.draft(), Some(&saved_draft));
     }
 
     #[test]
