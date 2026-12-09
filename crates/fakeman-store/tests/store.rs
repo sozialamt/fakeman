@@ -25,6 +25,7 @@ fn filled(store: &mut Store, name: &str) -> EndpointRecord {
     endpoint.body_format = BodyFormat::Form;
     endpoint.run_count = 10;
     endpoint.delay_ms = 500;
+    endpoint.locale = "de_DE".into();
     endpoint.fields = vec![
         field("firstname", "person.firstName", json!({}), true),
         field("address.city", "location.city", json!({}), false),
@@ -194,6 +195,7 @@ fn duplicate_is_a_deep_copy_after_the_original() {
     assert_eq!(copy.url, original.url);
     assert_eq!(copy.body_format, original.body_format);
     assert_eq!((copy.run_count, copy.delay_ms), (10, 500));
+    assert_eq!(copy.locale, "de_DE");
     assert_eq!(copy.fields, original.fields);
     assert_eq!(copy.headers, original.headers);
     assert_eq!(names(&store), ["First", "Signup", "Signup copy", "Last"]);
@@ -253,6 +255,7 @@ fn first_launch_seeds_one_sample_endpoint_once() {
     assert_eq!(sample.url, "https://httpbin.org/post");
     assert_eq!(sample.body_format, BodyFormat::Json);
     assert_eq!((sample.run_count, sample.delay_ms), (1, 0));
+    assert_eq!(sample.locale, "en");
     assert_eq!(
         sample.fields,
         [
@@ -303,6 +306,7 @@ fn opens_a_v1_database() {
     assert_eq!(legacy.method, "POST");
     assert_eq!(legacy.body_format, BodyFormat::Form);
     assert_eq!((legacy.run_count, legacy.delay_ms), (3, 250));
+    assert_eq!(legacy.locale, "en");
     assert_eq!(
         legacy.fields,
         [field("id", "datatype.uuid", json!({}), true)]

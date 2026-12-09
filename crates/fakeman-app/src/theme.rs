@@ -58,6 +58,7 @@ pub mod dim {
     pub const CHECK_COLUMN: Pixels = px(36.);
     pub const EDITOR_SETTING_WIDTH: Pixels = px(240.);
     pub const PICKER_MENU_WIDTH: Pixels = px(320.);
+    pub const LOCALE_PICKER_WIDTH: Pixels = px(200.);
     pub const METHOD_TAG_WIDTH: Pixels = px(38.);
     pub const LOGO: Pixels = px(22.);
     pub const ACCENT_LINE: Pixels = px(2.);

@@ -18,6 +18,7 @@ pub use tokio_util::sync::CancellationToken;
 
 use crate::body::{BodyError, build_body, check_names, content_type, encode_body};
 use crate::generators::validate;
+use crate::locale::Locale;
 use crate::model::{BodyFormat, Endpoint, Field, Header, RunSettings};
 use crate::rng::GenContext;
 
@@ -32,6 +33,7 @@ pub struct RunRequest {
     pub headers: Vec<Header>,
     pub fields: Vec<Field>,
     pub run: RunSettings,
+    pub locale: Locale,
 }
 
 impl From<&Endpoint> for RunRequest {
@@ -42,6 +44,7 @@ impl From<&Endpoint> for RunRequest {
             headers: endpoint.headers.clone(),
             fields: endpoint.fields.clone(),
             run: endpoint.run,
+            locale: endpoint.locale,
         }
     }
 }
@@ -304,7 +307,7 @@ impl Job {
         let total = self.request.run.count;
         let delay = Duration::from_millis(self.request.run.delay_ms);
         let started = Instant::now();
-        let mut ctx = GenContext::new();
+        let mut ctx = GenContext::new().with_locale(self.request.locale);
         let (mut succeeded, mut latency) = (0, Duration::ZERO);
         let _ = events.send(RunEvent::Started { total });
         for index in 1..=total {

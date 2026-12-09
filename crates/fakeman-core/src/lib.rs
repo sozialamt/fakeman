@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod generators;
+pub mod locale;
 pub mod model;
 pub mod rng;
 pub mod runner;
@@ -11,6 +12,7 @@ pub use generators::{
     Category, GeneratorDef, GeneratorError, ParamDef, ParamKind, Params, ValueKind, catalog,
     categories, generate, lookup, validate,
 };
+pub use locale::Locale;
 pub use model::{
     BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header, Method, RunSettings,
 };

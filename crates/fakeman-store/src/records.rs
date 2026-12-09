@@ -84,6 +84,8 @@ pub struct EndpointRecord {
     pub body_format: BodyFormat,
     pub run_count: u32,
     pub delay_ms: u64,
+    /// Locale code for generated data, such as `en` or `de_DE`.
+    pub locale: String,
     pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,

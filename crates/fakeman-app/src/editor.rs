@@ -1,5 +1,5 @@
 use fakeman_core::{
-    BodyFormat, Endpoint, Field, GenContext, GeneratorDef, GeneratorRef, Header, ParamKind,
+    BodyFormat, Endpoint, Field, GenContext, GeneratorDef, GeneratorRef, Header, Locale, ParamKind,
     build_body, categories, check_names, encode_body, generate, lookup,
 };
 use fakeman_store::EndpointId;
@@ -51,6 +51,27 @@ impl SelectItem for GeneratorOption {
 }
 
 type GeneratorOptions = SearchableVec<SelectGroup<GeneratorOption>>;
+
+#[derive(Clone)]
+struct LocaleOption(Locale);
+
+impl SelectItem for LocaleOption {
+    type Value = Locale;
+
+    fn title(&self) -> SharedString {
+        format!("{} · {}", self.0.label(), self.0.code()).into()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(div().truncate().child(self.0.label()).into_any_element())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+}
+
+type LocaleOptions = SearchableVec<LocaleOption>;
 
 struct TextInput {
     entity: Entity<InputState>,
@@ -129,6 +150,8 @@ pub struct RequestEditor {
     delay_error: Option<&'static str>,
     rng: GenContext,
     preview: Option<Result<String, String>>,
+    locale: Entity<SelectState<LocaleOptions>>,
+    _locale_subscription: Subscription,
     _state_observer: Subscription,
 }
 
@@ -177,7 +200,21 @@ impl RequestEditor {
                 cx.notify();
             },
         );
+        let options = SearchableVec::new(Locale::ALL.map(LocaleOption).to_vec());
+        let selected = options.position(&draft.locale);
+        let locale = cx.new(|cx| SelectState::new(options, selected, window, cx).searchable(true));
+        let locale_subscription = cx.subscribe_in(
+            &locale,
+            window,
+            |this, _, event: &SelectEvent<LocaleOptions>, _, cx| {
+                if let SelectEvent::Confirm(Some(locale)) = event {
+                    this.set_locale(*locale, cx);
+                }
+            },
+        );
         let mut this = Self {
+            locale,
+            _locale_subscription: locale_subscription,
             _state_observer: cx.observe(&state, |_, _, cx| cx.notify()),
             state,
             endpoint: draft.id.0,
@@ -188,7 +225,7 @@ impl RequestEditor {
             delay,
             count_error: None,
             delay_error: None,
-            rng: GenContext::new(),
+            rng: GenContext::new().with_locale(draft.locale),
             preview: None,
         };
         this.fields = draft
@@ -420,6 +457,19 @@ impl RequestEditor {
         cx.notify();
     }
 
+    /// Switches the locale for generated data and refreshes every sample.
+    fn set_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        if self.draft(cx).is_none_or(|draft| draft.locale == locale) {
+            return;
+        }
+        self.edit(cx, |draft| draft.locale = locale);
+        self.rng.locale = locale;
+        for ix in 0..self.fields.len() {
+            self.reroll(ix, cx);
+        }
+        self.body_changed(cx);
+    }
+
     fn body_changed(&mut self, cx: &mut Context<Self>) {
         if self.preview.is_some() {
             self.refresh_preview(cx);
@@ -547,9 +597,33 @@ impl RequestEditor {
                 }))
         };
         let formats = h_flex()
+            .justify_between()
             .gap(spacing::LG)
-            .child(format(BodyFormat::Json, "JSON"))
-            .child(format(BodyFormat::FormUrlEncoded, "Form URL encoded"));
+            .child(
+                h_flex()
+                    .gap(spacing::LG)
+                    .child(format(BodyFormat::Json, "JSON"))
+                    .child(format(BodyFormat::FormUrlEncoded, "Form URL encoded")),
+            )
+            .child(
+                h_flex()
+                    .gap(spacing::SM)
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(font_size::SM)
+                            .text_color(t.text_muted)
+                            .child("Data language"),
+                    )
+                    .child(
+                        Select::new(&self.locale)
+                            .small()
+                            .w(dim::LOCALE_PICKER_WIDTH)
+                            .accessibility_label("Data language")
+                            .search_placeholder("Search languages")
+                            .menu_width(dim::PICKER_MENU_WIDTH),
+                    ),
+            );
         let rows: Vec<_> = self
             .fields
             .iter()

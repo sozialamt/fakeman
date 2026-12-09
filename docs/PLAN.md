@@ -132,7 +132,7 @@ The initial catalog (backed by the `fake` crate) covers:
 - **Finance**: creditCardNumber, currencyCode, amount (min/max/decimals)
 - **Static**: `static.string`, `static.number`, `static.boolean` (each with a `value` parameter) and `static.null`
 
-Locale is fixed to `en` in v1. A locale can later be added to `GenContext` (app-wide) or to the params (per field) without a schema change.
+Each endpoint has a locale (`Endpoint::locale`, a `fakeman_core::Locale` covering the 14 locales the `fake` crate ships, stored as a code such as `en` or `de_DE`). The runner, the field samples and the body preview put it in `GenContext::locale`, and the catalog runs each `fake` faker in that locale. A locale without data for some generator falls back to English for it, and an unknown code loads as English. Generators that are not backed by `fake` (numbers, dates, UUIDs, statics) are the same in every locale.
 
 ### 3.3 Body builder and runner
 
@@ -203,7 +203,7 @@ CREATE INDEX headers_endpoint ON headers (endpoint_id, position);
 
 The schema lives in `crates/fakeman-store/migrations/` as numbered SQL files applied by `rusqlite_migration` (tracked in `PRAGMA user_version`); shipped migrations are never edited, only appended to. Every connection turns on `foreign_keys`, and file databases use WAL.
 
-The store does not depend on `fakeman-core`. It works with its own plain records: `EndpointRecord` (name, method, url, a store-local `BodyFormat` enum stored as `json`/`form`, `run_count`, `delay_ms`, `sort_order`, timestamps, fields and headers), `FieldRecord` (name, `generator_key` as a plain `String`, `params` as `serde_json::Value`, enabled) and `HeaderRecord`. Mapping between these records and the core domain types happens in the app (Phase 4), which is also where an unknown generator key is detected. Timestamps are ISO-8601 UTC strings written by SQLite.
+The store does not depend on `fakeman-core`. It works with its own plain records: `EndpointRecord` (name, method, url, a store-local `BodyFormat` enum stored as `json`/`form`, `run_count`, `delay_ms`, `locale` (added by migration `0002_locale.sql`, default `en`), `sort_order`, timestamps, fields and headers), `FieldRecord` (name, `generator_key` as a plain `String`, `params` as `serde_json::Value`, enabled) and `HeaderRecord`. Mapping between these records and the core domain types happens in the app (Phase 4), which is also where an unknown generator key is detected. Timestamps are ISO-8601 UTC strings written by SQLite.
 
 Saving an endpoint is one transaction that updates the row and replaces its fields and headers; `sort_order` and `created_at` are not touched by a save. The store exposes a small repository API on `Store`: `list_endpoints` (sidebar summaries by `sort_order`), `get_endpoint` (with fields and headers in position order), `create` (defaults, appended at the end), `save`, `rename`, `duplicate` (deep copy named "<name> copy", placed right after the original), `delete` (fields and headers cascade) and `reorder` (takes every endpoint id exactly once). `Store::open_default` opens the file in the OS data directory, `Store::open(path)` opens any path, and `Store::open_in_memory` gives an empty database for tests.
 
@@ -323,7 +323,7 @@ Each phase lists its deliverable and how it is verified.
 - Custom templates (`"{{person.firstName}}-{{number.int}}"`).
 - "Stop on first error" for batches.
 - Request history persisted in SQLite.
-- Environments and variables (`{{baseUrl}}`), per-field locale.
+- Environments and variables (`{{baseUrl}}`), per-field locale (the locale is per endpoint today).
 - Folders/collections in the sidebar.
 
 ## 5. Risks

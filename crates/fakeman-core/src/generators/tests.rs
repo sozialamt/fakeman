@@ -361,3 +361,51 @@ fn statics_return_their_value_with_its_type() {
     );
     assert_eq!(gen_with("static.null", json!({}), 0).unwrap(), Value::Null);
 }
+
+#[test]
+fn every_key_works_in_every_locale() {
+    for locale in crate::Locale::ALL {
+        for def in catalog() {
+            for seed in 0..10 {
+                let mut ctx = ctx(seed).with_locale(locale);
+                let value = generate(&GeneratorRef::new(def.key), &mut ctx).unwrap();
+                assert!(
+                    def.output.matches(&value),
+                    "{} in {} produced {value}, expected {:?}",
+                    def.key,
+                    locale.code(),
+                    def.output
+                );
+                if def.output == ValueKind::String && def.key != "static.string" {
+                    assert!(
+                        !value.as_str().unwrap().is_empty(),
+                        "{} in {} was empty",
+                        def.key,
+                        locale.code()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_locale_changes_the_generated_names() {
+    let names = |locale| -> Vec<Value> {
+        (0..20)
+            .map(|seed| {
+                let mut ctx = ctx(seed).with_locale(locale);
+                generate(&GeneratorRef::new("person.firstName"), &mut ctx).unwrap()
+            })
+            .collect()
+    };
+    let japanese = names(crate::Locale::JaJp);
+    assert!(
+        japanese
+            .iter()
+            .all(|name| !name.as_str().unwrap().is_ascii()),
+        "expected Japanese names, got {japanese:?}"
+    );
+    assert_ne!(names(crate::Locale::En), names(crate::Locale::DeDe));
+    assert_eq!(names(crate::Locale::DeDe), names(crate::Locale::DeDe));
+}

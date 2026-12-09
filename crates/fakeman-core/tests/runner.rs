@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use fakeman_core::{
     BodyError, BodyFormat, CancellationToken, ErrorKind, Field, GeneratorError, GeneratorRef,
-    Header, RunError, RunEvent, RunEvents, RunRequest, RunSettings, RunSummary, Runner,
+    Header, Locale, RunError, RunEvent, RunEvents, RunRequest, RunSettings, RunSummary, Runner,
     RunnerConfig,
 };
 use serde_json::{Value, json};
@@ -44,6 +44,7 @@ fn request(url: String, format: BodyFormat, count: u32, delay_ms: u64) -> RunReq
             field("address.city", "location.city"),
         ],
         run: RunSettings { count, delay_ms },
+        locale: Default::default(),
     }
 }
 
@@ -456,4 +457,22 @@ fn invalid_requests_are_rejected_before_sending() {
         runner.run(bad_header, cancel()).unwrap_err(),
         RunError::InvalidHeaderName("Bad Header".into())
     );
+}
+
+#[test]
+fn the_request_locale_is_used_for_sent_bodies() {
+    let rt = Runtime::new().unwrap();
+    let server = server(&rt, ResponseTemplate::new(200));
+    let runner = Runner::new().unwrap();
+    let mut request = request(format!("{}/users", server.uri()), BodyFormat::Json, 3, 0);
+    request.locale = Locale::JaJp;
+    collect(runner.run(request, CancellationToken::new()).unwrap());
+
+    let requests = received(&rt, &server);
+    assert_eq!(requests.len(), 3);
+    for sent in requests {
+        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        let name = body["firstname"].as_str().unwrap();
+        assert!(!name.is_ascii(), "expected a Japanese name, got {name}");
+    }
 }

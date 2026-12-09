@@ -86,7 +86,7 @@ fn fill_defaults(map: &mut Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use fakeman_core::{BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header};
-    use fakeman_core::{Method, RunSettings};
+    use fakeman_core::{Locale, Method, RunSettings};
 
     use super::{from_json, to_json};
 
@@ -111,6 +111,7 @@ mod tests {
                 count: 10,
                 delay_ms: 500,
             },
+            locale: Locale::FrFr,
         }
     }
 
@@ -142,6 +143,7 @@ mod tests {
         let imported = from_json(minimal).unwrap();
         assert_eq!(imported[0].url, "");
         assert_eq!(imported[0].run.count, 1);
+        assert_eq!(imported[0].locale, Locale::En);
         assert_eq!(imported[1].name, "New endpoint");
     }
 

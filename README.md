@@ -15,6 +15,8 @@ On macOS, use Cmd instead of Ctrl.
 
 Endpoints are stored in `fakeman.db`. Window size, split positions and the light or dark theme are stored in `settings.json` in the same folder. On Windows that folder is `%APPDATA%\fakeman`, and on macOS it is `~/Library/Application Support/fakeman`.
 
+The **Data language** picker in the Body tab sets the locale of an endpoint's fake data (names, addresses, phone numbers and so on), using the 14 locales of the [`fake`](https://crates.io/crates/fake) crate. Generators with no data for a locale fall back to English.
+
 **Import** and **Export** in the sidebar read and write endpoints as JSON, which also works as a backup. Imported endpoints are added as new copies. Import also accepts a single endpoint file such as [`crates/fakeman-core/examples/endpoint.json`](crates/fakeman-core/examples/endpoint.json).
 
 ## Development

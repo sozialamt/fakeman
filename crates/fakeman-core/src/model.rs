@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::locale::Locale;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct EndpointId(pub i64);
@@ -16,6 +18,9 @@ pub struct Endpoint {
     pub headers: Vec<Header>,
     pub fields: Vec<Field>,
     pub run: RunSettings,
+    /// The locale generators use. Missing in files from before locales existed.
+    #[serde(default)]
+    pub locale: Locale,
 }
 
 /// HTTP method. Only POST exists in v1; the type is stored so more can be added later.
@@ -146,6 +151,7 @@ mod tests {
                 count: 3,
                 delay_ms: 250,
             },
+            locale: Locale::DeDe,
         };
         let text = serde_json::to_string(&endpoint).unwrap();
         assert_eq!(serde_json::from_str::<Endpoint>(&text).unwrap(), endpoint);

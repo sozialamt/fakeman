@@ -14,7 +14,10 @@ pub use records::{
     UnknownBodyFormat,
 };
 
-const MIGRATION_STEPS: &[M<'static>] = &[M::up(include_str!("../migrations/0001_initial.sql"))];
+const MIGRATION_STEPS: &[M<'static>] = &[
+    M::up(include_str!("../migrations/0001_initial.sql")),
+    M::up(include_str!("../migrations/0002_locale.sql")),
+];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_STEPS);
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -157,7 +160,7 @@ impl Store {
         let updated = tx.execute(
             &format!(
                 "UPDATE endpoints SET name = ?2, method = ?3, url = ?4, body_format = ?5,
-                 run_count = ?6, delay_ms = ?7, updated_at = {NOW} WHERE id = ?1"
+                 run_count = ?6, delay_ms = ?7, locale = ?8, updated_at = {NOW} WHERE id = ?1"
             ),
             params![
                 endpoint.id,
@@ -166,7 +169,8 @@ impl Store {
                 endpoint.url,
                 endpoint.body_format,
                 run_count,
-                delay_ms
+                delay_ms,
+                endpoint.locale
             ],
         )?;
         if updated == 0 {
@@ -200,8 +204,8 @@ impl Store {
         tx.execute(
             &format!(
                 "INSERT INTO endpoints
-                   (name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at)
-                 SELECT name || ' copy', method, url, body_format, run_count, delay_ms, sort_order + 1, {NOW}, {NOW}
+                   (name, method, url, body_format, run_count, delay_ms, locale, sort_order, created_at, updated_at)
+                 SELECT name || ' copy', method, url, body_format, run_count, delay_ms, locale, sort_order + 1, {NOW}, {NOW}
                  FROM endpoints WHERE id = ?1"
             ),
             [id],
@@ -250,7 +254,7 @@ impl Store {
 fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
     let row = conn
         .query_row(
-            "SELECT id, name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at
+            "SELECT id, name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at, locale
              FROM endpoints WHERE id = ?1",
             [id],
             |r| {
@@ -263,6 +267,7 @@ fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
                         body_format: r.get(4)?,
                         run_count: r.get(5)?,
                         delay_ms: 0,
+                        locale: r.get(10)?,
                         sort_order: r.get(7)?,
                         created_at: r.get(8)?,
                         updated_at: r.get(9)?,

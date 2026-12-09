@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use fakeman_core::{
-    BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header, Method, RunSettings,
+    BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header, Locale, Method, RunSettings,
 };
 use fakeman_store::{BodyFormat as StoredFormat, EndpointRecord, FieldRecord, HeaderRecord};
 
@@ -43,6 +43,8 @@ pub fn endpoint_from_record(record: EndpointRecord) -> Endpoint {
             count: record.run_count,
             delay_ms: record.delay_ms,
         },
+        // A code from a newer version of fakeman falls back to English.
+        locale: Locale::from_code(&record.locale).unwrap_or_default(),
     }
 }
 
@@ -60,6 +62,7 @@ pub fn record_from_endpoint(endpoint: &Endpoint) -> EndpointRecord {
         },
         run_count: endpoint.run.count,
         delay_ms: endpoint.run.delay_ms,
+        locale: endpoint.locale.code().to_owned(),
         sort_order: 0,
         created_at: String::new(),
         updated_at: String::new(),
@@ -108,6 +111,7 @@ mod tests {
             body_format: StoredFormat::Form,
             run_count: 3,
             delay_ms: 250,
+            locale: "ja_JP".into(),
             sort_order: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -153,6 +157,17 @@ mod tests {
         );
         assert!(!endpoint.fields[0].enabled);
         assert_eq!(endpoint.headers[0].value, "Bearer x");
+        assert_eq!(endpoint.locale, Locale::JaJp);
+        assert_eq!(record_from_endpoint(&endpoint).locale, "ja_JP");
+    }
+
+    #[test]
+    fn an_unknown_locale_falls_back_to_english() {
+        let endpoint = endpoint_from_record(EndpointRecord {
+            locale: "xx_XX".into(),
+            ..record()
+        });
+        assert_eq!(endpoint.locale, Locale::En);
     }
 
     #[test]
