@@ -69,6 +69,8 @@ pub mod dim {
     pub const ICON_SM: Pixels = px(14.);
     pub const ICON_MD: Pixels = px(16.);
     pub const ICON_EMPTY_STATE: Pixels = px(40.);
+    pub const IMPORT_DIALOG_WIDTH: Pixels = px(640.);
+    pub const IMPORT_INPUT_HEIGHT: Pixels = px(240.);
     pub const MESSAGE_MAX_WIDTH: Pixels = px(520.);
     pub const HEADER_NAME_WIDTH: Pixels = px(200.);
     pub const RUN_LOG_WIDTH: Pixels = px(440.);

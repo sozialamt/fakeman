@@ -313,6 +313,7 @@ Each phase lists its deliverable and how it is verified.
 
 - Keyboard shortcuts, empty states, tooltips, light/dark theme toggle, remembered window size and split positions.
 - Import/export of endpoints as JSON (also a cheap backup mechanism).
+- Import a command copied with a browser’s **Copy as cURL** command. The sidebar’s **Import** menu offers both **From file (JSON)** and **From cURL**. The cURL importer stores the method, headers, and JSON or form body, and turns representable query pairs into editable static-value parameters. The command is parsed, never executed.
 - App icon and a Windows release build via `cargo-packager`: an installer (MSI or NSIS), built in CI. A macOS `.app` in a `.dmg` is deferred until macOS is opted in.
 - Once macOS is opted in: code signing and notarization, if you have an Apple Developer account. Without one, the app still runs after the user right-clicks Open the first time.
 

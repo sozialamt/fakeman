@@ -491,6 +491,33 @@ mod tests {
     }
 
     #[test]
+    fn curl_import_persists_the_method_body_and_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fakeman.db");
+        let mut state = AppState::load(Store::open(&path).unwrap()).unwrap();
+        let request = fakeman_core::parse_curl(
+            r#"curl -X PUT 'https://api.example.test/v1/users?tag=a&tag=b' -H 'X-Example: test' --json '{"name":"Lena"}'"#,
+        )
+        .unwrap();
+        let name = request.suggested_name();
+        let endpoint = request.into_endpoint(fakeman_core::EndpointId(0), name);
+        assert_eq!(state.import(vec![endpoint.clone()]).unwrap(), 1);
+        let id = state.selected().unwrap();
+        assert_eq!(state.draft().unwrap().name, endpoint.name);
+        drop(state);
+
+        let mut state = AppState::load(Store::open(&path).unwrap()).unwrap();
+        state.select(id).unwrap();
+        let draft = state.draft().unwrap();
+        assert_eq!(draft.method, fakeman_core::Method::Put);
+        assert_eq!(draft.headers, endpoint.headers);
+        assert_eq!(draft.fields, endpoint.fields);
+        assert_eq!(draft.url, endpoint.url);
+        assert_eq!(draft.query.len(), 2);
+        assert_eq!(draft.query, endpoint.query);
+    }
+
+    #[test]
     fn exported_endpoints_import_as_new_copies() {
         let dir = tempfile::tempdir().unwrap();
         let mut source = AppState::load(Store::open(dir.path().join("a.db")).unwrap()).unwrap();
