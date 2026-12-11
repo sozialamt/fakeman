@@ -1,25 +1,60 @@
 //! The initial catalog (PLAN 3.2), backed by the `fake` crate.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use fake::faker::address::en::{
+use fake::Fake;
+use fake::faker::address::raw::{
     CityName, CountryCode, CountryName, StateName, StreetName, ZipCode,
 };
-use fake::faker::company::en::{Buzzword, CatchPhrase, CompanyName, Industry};
-use fake::faker::creditcard::en::CreditCardNumber;
-use fake::faker::currency::en::CurrencyCode;
-use fake::faker::internet::en::{
+use fake::faker::company::raw::{Buzzword, CatchPhrase, CompanyName, Industry};
+use fake::faker::creditcard::raw::CreditCardNumber;
+use fake::faker::currency::raw::CurrencyCode;
+use fake::faker::internet::raw::{
     DomainSuffix, FreeEmail, IPv4, IPv6, Password, SafeEmail, UserAgent, Username,
 };
-use fake::faker::job::en::Title as JobTitle;
-use fake::faker::lorem::en::{Paragraph, Sentence, Word, Words};
-use fake::faker::name::en::{FirstName, LastName, Name, Title};
-use fake::faker::phone_number::en::PhoneNumber;
-use fake::{Dummy, Fake};
+use fake::faker::job::raw::Title as JobTitle;
+use fake::faker::lorem::raw::{Paragraph, Sentence, Word, Words};
+use fake::faker::name::raw::{FirstName, LastName, Name, Title};
+use fake::faker::phone_number::raw::PhoneNumber;
+use fake::locales::{
+    AR_SA, CY_GB, DE_DE, EN, FA_IR, FR_FR, IT_IT, JA_JP, NL_NL, PT_BR, PT_PT, TR_TR, ZH_CN, ZH_TW,
+};
 use rand::RngExt;
 use serde_json::Value;
 
 use super::{GeneratorDef, ParamDef, ParamIssue, ParamKind, Params, ValueKind};
+use crate::locale::Locale;
 use crate::rng::GenContext;
+
+/// Runs a `fake` faker in the context's locale: `fake_in!(ctx, FirstName())`
+/// or `fake_in!(ctx, Words(1..4))`. The result type comes from the caller.
+macro_rules! fake_in {
+    ($ctx:expr, $faker:ident($($arg:expr),*)) => {{
+        let ctx: &mut GenContext = $ctx;
+        match ctx.locale {
+            Locale::En => $faker(EN $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::ArSa => $faker(AR_SA $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::CyGb => $faker(CY_GB $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::DeDe => $faker(DE_DE $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::FaIr => $faker(FA_IR $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::FrFr => $faker(FR_FR $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::ItIt => $faker(IT_IT $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::JaJp => $faker(JA_JP $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::NlNl => $faker(NL_NL $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::PtBr => $faker(PT_BR $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::PtPt => $faker(PT_PT $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::TrTr => $faker(TR_TR $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::ZhCn => $faker(ZH_CN $(, $arg)*).fake_with_rng(&mut ctx.rng),
+            Locale::ZhTw => $faker(ZH_TW $(, $arg)*).fake_with_rng(&mut ctx.rng),
+        }
+    }};
+}
+
+/// [`fake_in!`] for a faker that produces a string, as a JSON string.
+macro_rules! text_in {
+    ($ctx:expr, $($faker:tt)+) => {
+        Value::String(fake_in!($ctx, $($faker)+))
+    };
+}
 
 const PERSON: &str = "Person";
 const INTERNET: &str = "Internet";
@@ -60,16 +95,9 @@ const fn text(
     simple(key, category, label, ValueKind::String, generate)
 }
 
-fn fake_text<F>(faker: F, ctx: &mut GenContext) -> Value
-where
-    String: Dummy<F>,
-{
-    Value::String(faker.fake_with_rng(&mut ctx.rng))
-}
-
 fn domain(ctx: &mut GenContext) -> String {
-    let word: String = Word().fake_with_rng(&mut ctx.rng);
-    let suffix: String = DomainSuffix().fake_with_rng(&mut ctx.rng);
+    let word: String = fake_in!(ctx, Word());
+    let suffix: String = fake_in!(ctx, DomainSuffix());
     format!("{}.{suffix}", word.to_lowercase())
 }
 
@@ -166,31 +194,31 @@ const YEARS: &[ParamDef] = &[ParamDef {
 
 pub static CATALOG: &[GeneratorDef] = &[
     text("person.firstName", PERSON, "First name", |_, c| {
-        fake_text(FirstName(), c)
+        text_in!(c, FirstName())
     }),
     text("person.lastName", PERSON, "Last name", |_, c| {
-        fake_text(LastName(), c)
+        text_in!(c, LastName())
     }),
     text("person.fullName", PERSON, "Full name", |_, c| {
-        fake_text(Name(), c)
+        text_in!(c, Name())
     }),
     text("person.title", PERSON, "Title (Mr., Dr.)", |_, c| {
-        fake_text(Title(), c)
+        text_in!(c, Title())
     }),
     text("person.jobTitle", PERSON, "Job title", |_, c| {
-        fake_text(JobTitle(), c)
+        text_in!(c, JobTitle())
     }),
     text("internet.email", INTERNET, "Email", |_, c| {
-        fake_text(FreeEmail(), c)
+        text_in!(c, FreeEmail())
     }),
     text(
         "internet.safeEmail",
         INTERNET,
         "Safe email (example domains)",
-        |_, c| fake_text(SafeEmail(), c),
+        |_, c| text_in!(c, SafeEmail()),
     ),
     text("internet.username", INTERNET, "Username", |_, c| {
-        fake_text(Username(), c)
+        text_in!(c, Username())
     }),
     GeneratorDef {
         key: "internet.password",
@@ -228,7 +256,7 @@ pub static CATALOG: &[GeneratorDef] = &[
         }),
         generate: |p, c| {
             let (min, max) = (p.int("minLength") as usize, p.int("maxLength") as usize);
-            fake_text(Password(min..max + 1), c)
+            text_in!(c, Password(min..max + 1))
         },
     },
     text("internet.url", INTERNET, "URL", |_, c| {
@@ -238,34 +266,34 @@ pub static CATALOG: &[GeneratorDef] = &[
         Value::String(domain(c))
     }),
     text("internet.ipv4", INTERNET, "IPv4 address", |_, c| {
-        fake_text(IPv4(), c)
+        text_in!(c, IPv4())
     }),
     text("internet.ipv6", INTERNET, "IPv6 address", |_, c| {
-        fake_text(IPv6(), c)
+        text_in!(c, IPv6())
     }),
     text("internet.userAgent", INTERNET, "User agent", |_, c| {
-        fake_text(UserAgent(), c)
+        text_in!(c, UserAgent())
     }),
     text("phone.phoneNumber", PHONE, "Phone number", |_, c| {
-        fake_text(PhoneNumber(), c)
+        text_in!(c, PhoneNumber())
     }),
     text("location.street", LOCATION, "Street", |_, c| {
-        fake_text(StreetName(), c)
+        text_in!(c, StreetName())
     }),
     text("location.city", LOCATION, "City", |_, c| {
-        fake_text(CityName(), c)
+        text_in!(c, CityName())
     }),
     text("location.zipCode", LOCATION, "ZIP code", |_, c| {
-        fake_text(ZipCode(), c)
+        text_in!(c, ZipCode())
     }),
     text("location.state", LOCATION, "State", |_, c| {
-        fake_text(StateName(), c)
+        text_in!(c, StateName())
     }),
     text("location.country", LOCATION, "Country", |_, c| {
-        fake_text(CountryName(), c)
+        text_in!(c, CountryName())
     }),
     text("location.countryCode", LOCATION, "Country code", |_, c| {
-        fake_text(CountryCode(), c)
+        text_in!(c, CountryCode())
     }),
     simple(
         "location.latitude",
@@ -282,18 +310,18 @@ pub static CATALOG: &[GeneratorDef] = &[
         |_, c| coordinate(180.0, c),
     ),
     text("company.name", COMPANY, "Company name", |_, c| {
-        fake_text(CompanyName(), c)
+        text_in!(c, CompanyName())
     }),
     text("company.buzzword", COMPANY, "Buzzword", |_, c| {
-        fake_text(Buzzword(), c)
+        text_in!(c, Buzzword())
     }),
     text("company.catchPhrase", COMPANY, "Catch phrase", |_, c| {
-        fake_text(CatchPhrase(), c)
+        text_in!(c, CatchPhrase())
     }),
     text("company.industry", COMPANY, "Industry", |_, c| {
-        fake_text(Industry(), c)
+        text_in!(c, Industry())
     }),
-    text("lorem.word", LOREM, "Word", |_, c| fake_text(Word(), c)),
+    text("lorem.word", LOREM, "Word", |_, c| text_in!(c, Word())),
     GeneratorDef {
         key: "lorem.words",
         category: LOREM,
@@ -311,15 +339,15 @@ pub static CATALOG: &[GeneratorDef] = &[
         check: None,
         generate: |p, c| {
             let count = p.int("count") as usize;
-            let words: Vec<String> = Words(count..count + 1).fake_with_rng(&mut c.rng);
+            let words: Vec<String> = fake_in!(c, Words(count..count + 1));
             Value::String(words.join(" "))
         },
     },
     text("lorem.sentence", LOREM, "Sentence", |_, c| {
-        fake_text(Sentence(4..10), c)
+        text_in!(c, Sentence(4..10))
     }),
     text("lorem.paragraph", LOREM, "Paragraph", |_, c| {
-        fake_text(Paragraph(3..7), c)
+        text_in!(c, Paragraph(3..7))
     }),
     GeneratorDef {
         key: "number.int",
@@ -419,10 +447,10 @@ pub static CATALOG: &[GeneratorDef] = &[
         "finance.creditCardNumber",
         FINANCE,
         "Credit card number",
-        |_, c| fake_text(CreditCardNumber(), c),
+        |_, c| text_in!(c, CreditCardNumber()),
     ),
     text("finance.currencyCode", FINANCE, "Currency code", |_, c| {
-        fake_text(CurrencyCode(), c)
+        text_in!(c, CurrencyCode())
     }),
     GeneratorDef {
         key: "finance.amount",

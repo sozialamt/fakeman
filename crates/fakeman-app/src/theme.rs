@@ -1,4 +1,4 @@
-//! Design tokens for fakeman's Postman-style dark theme.
+//! Design tokens for fakeman's Postman-style dark and light themes.
 //!
 //! Every colour, font size, spacing value and fixed dimension the UI uses lives
 //! here, so views never hard-code styles. The palette follows Postman's dark
@@ -7,6 +7,7 @@
 //! 4/6 px radii) are adapted from Bruno's theme files
 //! (https://github.com/usebruno/bruno, packages/bruno-app/src/themes, MIT).
 
+use fakeman_core::Method;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, rgb};
 
@@ -33,6 +34,7 @@ pub mod spacing {
 pub mod corner {
     use gpui_kit::{Pixels, px};
 
+    pub const XS: Pixels = px(2.);
     pub const SM: Pixels = px(4.);
     pub const MD: Pixels = px(6.);
 }
@@ -58,6 +60,9 @@ pub mod dim {
     pub const CHECK_COLUMN: Pixels = px(36.);
     pub const EDITOR_SETTING_WIDTH: Pixels = px(240.);
     pub const PICKER_MENU_WIDTH: Pixels = px(320.);
+    pub const LOCALE_PICKER_WIDTH: Pixels = px(200.);
+    pub const FLAG_WIDTH: Pixels = px(18.);
+    pub const FLAG_HEIGHT: Pixels = px(12.);
     pub const METHOD_TAG_WIDTH: Pixels = px(38.);
     pub const LOGO: Pixels = px(22.);
     pub const ACCENT_LINE: Pixels = px(2.);
@@ -72,33 +77,17 @@ pub mod dim {
     pub const LOG_NUMBER: Pixels = px(60.);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "v1 sends POST only; the other method colours are kept with the palette"
-)]
-pub enum Method {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
-
-impl Method {
-    pub fn label(self) -> &'static str {
-        match self {
-            Method::Get => "GET",
-            Method::Post => "POST",
-            Method::Put => "PUT",
-            Method::Patch => "PATCH",
-            Method::Delete => "DEL",
-        }
+/// The method name as shown in the narrow sidebar and tab tags, where DELETE is DEL.
+pub fn method_label(method: Method) -> &'static str {
+    match method {
+        Method::Delete => "DEL",
+        method => method.as_str(),
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
+    pub dark: bool,
     pub bg_header: Hsla,
     pub bg_app: Hsla,
     pub bg_sidebar: Hsla,
@@ -116,6 +105,10 @@ pub struct Tokens {
     pub send_hover: Hsla,
     pub success: Hsla,
     pub error: Hsla,
+    pub json_key: Hsla,
+    pub json_string: Hsla,
+    pub json_number: Hsla,
+    pub json_literal: Hsla,
     pub method_get: Hsla,
     pub method_post: Hsla,
     pub method_put: Hsla,
@@ -132,6 +125,7 @@ fn hex(value: u32) -> Hsla {
 impl Tokens {
     pub fn postman_dark() -> Self {
         Self {
+            dark: true,
             bg_header: hex(0x1c1c1c),
             bg_app: hex(0x212121),
             bg_sidebar: hex(0x212121),
@@ -149,11 +143,47 @@ impl Tokens {
             send_hover: hex(0x0265d2),
             success: hex(0x6bdd9a),
             error: hex(0xf79a8e),
+            json_key: hex(0x9cdcfe),
+            json_string: hex(0xce9178),
+            json_number: hex(0xb5cea8),
+            json_literal: hex(0x569cd6),
             method_get: hex(0x6bdd9a),
             method_post: hex(0xffe47e),
             method_put: hex(0x74aef6),
             method_patch: hex(0xc0a8e1),
             method_delete: hex(0xf79a8e),
+        }
+    }
+
+    pub fn postman_light() -> Self {
+        Self {
+            dark: false,
+            bg_header: hex(0xf9f9f9),
+            bg_app: hex(0xffffff),
+            bg_sidebar: hex(0xffffff),
+            bg_raised: hex(0xf5f5f5),
+            bg_hover: hex(0xf0f0f0),
+            bg_selected: hex(0xe8e8e8),
+            border: hex(0xe6e6e6),
+            border_strong: hex(0xd1d1d1),
+            text: hex(0x212121),
+            text_muted: hex(0x616161),
+            text_subtle: hex(0x9e9e9e),
+            text_on_accent: hex(0xffffff),
+            brand: hex(0xff6c37),
+            send: hex(0x097bed),
+            send_hover: hex(0x0265d2),
+            success: hex(0x007f31),
+            error: hex(0xc0392b),
+            json_key: hex(0x0451a5),
+            json_string: hex(0xa31515),
+            json_number: hex(0x098658),
+            json_literal: hex(0x0000ff),
+            method_get: hex(0x007f31),
+            method_post: hex(0xad7a03),
+            method_put: hex(0x0053b8),
+            method_patch: hex(0x623497),
+            method_delete: hex(0x8e1a10),
         }
     }
 
@@ -171,7 +201,12 @@ impl Tokens {
     /// (inputs, checkboxes, radios, resize handles, toasts) to match them.
     pub fn install(self, cx: &mut App) {
         cx.set_global(self);
-        KitTheme::change(ThemeMode::Dark, None, cx);
+        let mode = if self.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        KitTheme::change(mode, None, cx);
         KitTheme::update(cx, |theme| {
             theme.font_size = font_size::BASE;
             theme.radius = corner::SM;

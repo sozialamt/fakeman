@@ -4,14 +4,18 @@ use chrono::{DateTime, Utc};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+use crate::locale::Locale;
+
 /// The source of randomness for one generation pass, plus the reference time that
-/// relative date generators (`date.past`, `date.future`) count from.
+/// relative date generators (`date.past`, `date.future`) count from, and the
+/// locale that text generators use.
 ///
 /// A context created with [`GenContext::seeded`] and a fixed time via [`GenContext::at`]
 /// produces exactly the same values every time.
 pub struct GenContext {
     pub rng: StdRng,
     pub now: DateTime<Utc>,
+    pub locale: Locale,
 }
 
 impl GenContext {
@@ -20,6 +24,7 @@ impl GenContext {
         Self {
             rng: rand::make_rng(),
             now: Utc::now(),
+            locale: Locale::En,
         }
     }
 
@@ -28,7 +33,14 @@ impl GenContext {
         Self {
             rng: StdRng::seed_from_u64(seed),
             now: Utc::now(),
+            locale: Locale::En,
         }
+    }
+
+    /// Replaces the locale.
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
+        self
     }
 
     /// Replaces the reference time.

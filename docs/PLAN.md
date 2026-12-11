@@ -20,7 +20,7 @@ This document describes the target architecture and the phases to build it in. E
 
 **Out of scope for v1** (candidates for later phases)
 
-- Methods other than POST. The data model stores the method anyway, so adding a dropdown later stays cheap.
+- Methods other than POST. The data model stores the method anyway, so adding a dropdown later stays cheap. (Added after v1: see "Methods and query parameters" below.)
 - Multipart forms and file uploads. These are permanently out of scope, not just deferred.
 - Arrays in generated bodies.
 - Concurrent sending. Requests are always sent one at a time, which is what makes the delay meaningful.
@@ -75,11 +75,12 @@ flowchart LR
 struct Endpoint {
     id: EndpointId,
     name: String,
-    method: Method,            // POST only in v1
+    method: Method,            // GET | POST | PUT | PATCH | DELETE (POST only in v1)
     url: String,
     body_format: BodyFormat,   // Json | FormUrlEncoded
     headers: Vec<Header>,
     fields: Vec<Field>,
+    query: Vec<Field>,         // generated query parameters (after v1)
     run: RunSettings,
 }
 
@@ -132,7 +133,7 @@ The initial catalog (backed by the `fake` crate) covers:
 - **Finance**: creditCardNumber, currencyCode, amount (min/max/decimals)
 - **Static**: `static.string`, `static.number`, `static.boolean` (each with a `value` parameter) and `static.null`
 
-Locale is fixed to `en` in v1. A locale can later be added to `GenContext` (app-wide) or to the params (per field) without a schema change.
+Each endpoint has a locale (`Endpoint::locale`, a `fakeman_core::Locale` covering the 14 locales the `fake` crate ships, stored as a code such as `en` or `de_DE`). The runner, the field samples and the body preview put it in `GenContext::locale`, and the catalog runs each `fake` faker in that locale. A locale without data for some generator falls back to English for it, and an unknown code loads as English. Generators that are not backed by `fake` (numbers, dates, UUIDs, statics) are the same in every locale.
 
 ### 3.3 Body builder and runner
 
@@ -203,7 +204,7 @@ CREATE INDEX headers_endpoint ON headers (endpoint_id, position);
 
 The schema lives in `crates/fakeman-store/migrations/` as numbered SQL files applied by `rusqlite_migration` (tracked in `PRAGMA user_version`); shipped migrations are never edited, only appended to. Every connection turns on `foreign_keys`, and file databases use WAL.
 
-The store does not depend on `fakeman-core`. It works with its own plain records: `EndpointRecord` (name, method, url, a store-local `BodyFormat` enum stored as `json`/`form`, `run_count`, `delay_ms`, `sort_order`, timestamps, fields and headers), `FieldRecord` (name, `generator_key` as a plain `String`, `params` as `serde_json::Value`, enabled) and `HeaderRecord`. Mapping between these records and the core domain types happens in the app (Phase 4), which is also where an unknown generator key is detected. Timestamps are ISO-8601 UTC strings written by SQLite.
+The store does not depend on `fakeman-core`. It works with its own plain records: `EndpointRecord` (name, method, url, a store-local `BodyFormat` enum stored as `json`/`form`, `run_count`, `delay_ms`, `locale` (added by migration `0002_locale.sql`, default `en`), `sort_order`, timestamps, fields and headers), `FieldRecord` (name, `generator_key` as a plain `String`, `params` as `serde_json::Value`, enabled) and `HeaderRecord`. Mapping between these records and the core domain types happens in the app (Phase 4), which is also where an unknown generator key is detected. Timestamps are ISO-8601 UTC strings written by SQLite.
 
 Saving an endpoint is one transaction that updates the row and replaces its fields and headers; `sort_order` and `created_at` are not touched by a save. The store exposes a small repository API on `Store`: `list_endpoints` (sidebar summaries by `sort_order`), `get_endpoint` (with fields and headers in position order), `create` (defaults, appended at the end), `save`, `rename`, `duplicate` (deep copy named "<name> copy", placed right after the original), `delete` (fields and headers cascade) and `reorder` (takes every endpoint id exactly once). `Store::open_default` opens the file in the OS data directory, `Store::open(path)` opens any path, and `Store::open_in_memory` gives an empty database for tests.
 
@@ -319,12 +320,20 @@ Each phase lists its deliverable and how it is verified.
 
 ### Later (post-v1 backlog)
 
-- Other HTTP methods and query parameters.
+- ~~Other HTTP methods and query parameters.~~ Done: see below.
 - Custom templates (`"{{person.firstName}}-{{number.int}}"`).
 - "Stop on first error" for batches.
 - Request history persisted in SQLite.
-- Environments and variables (`{{baseUrl}}`), per-field locale.
+- Environments and variables (`{{baseUrl}}`), per-field locale (the locale is per endpoint today).
 - Folders/collections in the sidebar.
+
+### Methods and query parameters (after v1)
+
+- `Method` is `GET | POST | PUT | PATCH | DELETE`, stored as its upper-case name. A stored name this build does not know loads as POST. `Method::sends_body(fields)` decides whether a request carries the generated body: GET never does, DELETE only when at least one field is enabled, the others always. Without a body, no `Content-Type` is sent, a user `Content-Type` header included, and the body fields are not checked before a run.
+- `Endpoint.query` holds query parameters as `Field`s, generated like body fields. `build_query` returns the enabled ones in order as text pairs; names must be non-empty but may repeat (`tag=a&tag=b`), and a value must be flat, as in a form. The runner appends them to any query already in the URL, freshly generated for each request.
+- `Payload` now records the `method` and the full `url` sent, and `body` is an `Option<SentBody { value, encoded }>`. The response panel's "Sent request" tab shows the request line above the body.
+- The store keeps query parameters in a `query_params` table shaped like `fields` (migration `0003_query_params.sql`).
+- UI: the method badge in the URL bar is a dropdown. A **Params** tab before Body reuses the field table. The Body tab notes when the method sends no body. Sidebar and tab tags show each endpoint's method in its colour.
 
 ## 5. Risks
 
@@ -342,6 +351,6 @@ These were open questions in the first draft and have been decided:
 1. **Body format**: JSON and form-urlencoded. Multipart forms and file uploads will not be built.
 2. **Nesting**: dotted names produce nested objects in JSON bodies. There are no arrays.
 3. **Saving**: autosave.
-4. **Methods**: POST only.
+4. **Methods**: POST only in v1. GET, PUT, PATCH and DELETE were added afterwards.
 5. **Batches**: requests are sent one at a time; there is no concurrency setting.
 6. **Platforms**: Windows. macOS is opt-in: the code stays cross-platform, and its CI job runs only when enabled (see README, "CI").

@@ -1,0 +1,25 @@
+name: Release
+
+# Builds the Windows installer and uploads it as a workflow artifact.
+# Run it from the Actions tab (Actions → Release → Run workflow).
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-packager --locked
+      - run: cargo packager --release
+        working-directory: crates/fakeman-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fakeman-windows-installer
+          path: target/packages/*.exe
+          if-no-files-found: error
