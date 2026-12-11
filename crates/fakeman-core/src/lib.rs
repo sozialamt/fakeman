@@ -1,6 +1,7 @@
 //! Domain model, generator catalog, body builder and HTTP runner for fakeman.
 
 pub mod body;
+pub mod curl;
 pub mod generators;
 pub mod locale;
 pub mod model;
@@ -11,6 +12,7 @@ pub use body::{
     BodyError, EncodeError, QueryError, build_body, build_query, check_names, check_query,
     content_type, encode_body,
 };
+pub use curl::{CurlError, CurlRequest, parse_curl};
 pub use generators::{
     Category, GeneratorDef, GeneratorError, ParamDef, ParamKind, Params, ValueKind, catalog,
     categories, generate, lookup, validate,

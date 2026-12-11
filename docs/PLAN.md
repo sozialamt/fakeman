@@ -313,6 +313,7 @@ Each phase lists its deliverable and how it is verified.
 
 - Keyboard shortcuts, empty states, tooltips, light/dark theme toggle, remembered window size and split positions.
 - Import/export of endpoints as JSON (also a cheap backup mechanism).
+- Import a command copied with a browser’s **Copy as cURL** command. The sidebar’s **Import** menu offers both **From file (JSON)** and **From cURL**. The cURL importer stores the method, headers, and JSON or form body, and turns representable query pairs into editable static-value parameters. The command is parsed, never executed.
 - App icon and a Windows release build via `cargo-packager`: an installer (MSI or NSIS), built in CI. A macOS `.app` in a `.dmg` is deferred until macOS is opted in.
 - Once macOS is opted in: code signing and notarization, if you have an Apple Developer account. Without one, the app still runs after the user right-clicks Open the first time.
 
@@ -321,7 +322,7 @@ Each phase lists its deliverable and how it is verified.
 ### Later (post-v1 backlog)
 
 - ~~Other HTTP methods and query parameters.~~ Done: see below.
-- Custom templates (`"{{person.firstName}}-{{number.int}}"`).
+- ~~Custom templates (`"{{person.firstName}}-{{number.int}}"`).~~ Done: see below.
 - "Stop on first error" for batches.
 - Request history persisted in SQLite.
 - Environments and variables (`{{baseUrl}}`), per-field locale (the locale is per endpoint today).
@@ -334,6 +335,15 @@ Each phase lists its deliverable and how it is verified.
 - `Payload` now records the `method` and the full `url` sent, and `body` is an `Option<SentBody { value, encoded }>`. The response panel's "Sent request" tab shows the request line above the body.
 - The store keeps query parameters in a `query_params` table shaped like `fields` (migration `0003_query_params.sql`).
 - UI: the method badge in the URL bar is a dropdown. A **Params** tab before Body reuses the field table. The Body tab notes when the method sends no body. Sidebar and tab tags show each endpoint's method in its colour.
+
+### Text templates (after v1)
+
+- A generator, `template.string` (category "Template", label "Text template"), with one parameter of the new kind `ParamKind::Template`. Its text holds `{{generator.key}}` placeholders, each replaced by that generator's value: strings as they are, numbers and booleans as text, `null` as nothing. Literal text, a lone `{` and a lone `}` are kept.
+- A placeholder can set parameters after the key as `name=value`, separated by spaces: `{{number.int min=1000 max=9999}}`. A value is read as JSON when it parses (`5`, `true`, `"two words"`), otherwise as plain text.
+- The template is checked as the generator's parameter check, so the editor and the runner reject it before anything is sent: an unclosed `{{`, an empty `{{}}`, an unknown key, a nested `template.string`, a malformed `name=value`, an unknown parameter name, or an invalid parameter value (`{{number.int min=9 max=1}}`).
+- Placeholders use the field's `GenContext`, so they follow the seed and the data language.
+- The editor shows a template parameter across the whole row, with a one-line syntax hint.
+- `FAKEMAN_DB` points the app at another database file, with `settings.json` next to it.
 
 ## 5. Risks
 

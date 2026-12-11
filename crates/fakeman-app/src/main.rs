@@ -2,6 +2,7 @@
 
 mod assets;
 mod editor;
+mod import;
 mod json_view;
 mod mapping;
 mod prefs;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use assets::FakemanAssets;
 use editor::{RequestEditor, RequestTab};
-use fakeman_core::{Endpoint, Method};
+use fakeman_core::{Endpoint, EndpointId as CoreEndpointId, Method};
 use fakeman_store::{EndpointId, Store};
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
@@ -30,6 +31,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use import::ImportForm;
 use prefs::{Prefs, SavedBounds, ThemeChoice};
 use response::ResponsePanel;
 use state::{AppState, StateError};
@@ -252,8 +254,67 @@ impl FakemanWindow {
         window.push_notification(notification.title("fakeman"), cx);
     }
 
+    fn import_menu(t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        Button::new("import")
+            .ghost()
+            .small()
+            .child(Self::small_button(t, "Import"))
+            .dropdown_menu(move |menu, _, _| {
+                let file = this.clone();
+                let curl = this.clone();
+                menu.item(
+                    PopupMenuItem::new("From file (JSON)").on_click(move |_, window, cx| {
+                        file.update(cx, |this, cx| this.import_json(window, cx))
+                            .ok();
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("From cURL").on_click(move |_, window, cx| {
+                        curl.update(cx, |this, cx| this.import_curl(window, cx))
+                            .ok();
+                    }),
+                )
+            })
+    }
+
+    fn import_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| ImportForm::new(window, cx));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (form, this) = (form.clone(), this.clone());
+            alert
+                .confirm()
+                .title("Import from cURL")
+                .width(dim::IMPORT_DIALOG_WIDTH)
+                .child(form.clone())
+                .ok_text("Import")
+                .on_ok(move |_, window, cx| {
+                    let Some(request) = form.update(cx, |form, cx| form.parse(cx)) else {
+                        return false;
+                    };
+                    let notes = request.notes.join("\n");
+                    let name = request.suggested_name();
+                    let endpoint = request.into_endpoint(CoreEndpointId(0), name);
+                    this.update(cx, |this, cx| {
+                        let saved = this
+                            .update_state(window, cx, |state| state.import(vec![endpoint]))
+                            .is_some();
+                        if saved && !notes.is_empty() {
+                            window.push_notification(
+                                Notification::warning(notes).title("Imported with changes"),
+                                cx,
+                            );
+                        }
+                        saved
+                    })
+                    .unwrap_or(false)
+                })
+        });
+    }
+
     /// Asks for a JSON file and adds its endpoints to the list.
-    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn import_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -685,9 +746,7 @@ impl FakemanWindow {
                             .child(Self::small_button(t, "New").on_click(
                                 cx.listener(|this, _, window, cx| this.create(window, cx)),
                             ))
-                            .child(Self::small_button(t, "Import").on_click(
-                                cx.listener(|this, _, window, cx| this.import(window, cx)),
-                            ))
+                            .child(Self::import_menu(t, cx))
                             .child(Self::small_button(t, "Export").on_click(
                                 cx.listener(|this, _, window, cx| this.export(window, cx)),
                             )),
@@ -1275,16 +1334,24 @@ fn tokens_for(theme: ThemeChoice) -> Tokens {
     }
 }
 
-/// Opens the database in the OS data directory. If that fails, the app runs
-/// on an empty in-memory database and says so, rather than not starting.
-fn open_store() -> (Store, Option<String>) {
-    let opened = fakeman_store::default_db_path()
-        .map_err(anyhow::Error::from)
-        .and_then(|path| {
-            Store::open_default().map_err(|err| {
-                anyhow::Error::from(err).context(format!("opening {}", path.display()))
-            })
-        });
+/// The database file: `FAKEMAN_DB` when set, for trying fakeman out without touching the
+/// real data, otherwise `fakeman.db` in the OS data directory.
+fn db_path() -> anyhow::Result<PathBuf> {
+    match std::env::var_os("FAKEMAN_DB") {
+        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Ok(fakeman_store::default_db_path()?),
+    }
+}
+
+/// Opens the database at `path`, creating its folder. If that fails, the app
+/// runs on an empty in-memory database and says so, rather than not starting.
+fn open_store(path: anyhow::Result<PathBuf>) -> (Store, Option<String>) {
+    let opened = path.and_then(|path| {
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        Store::open(&path).with_context(|| format!("opening {}", path.display()))
+    });
     match opened {
         Ok(store) => (store, None),
         Err(err) => (
@@ -1299,7 +1366,8 @@ fn main() {
         .with_assets(FakemanAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            let prefs_path = Prefs::default_path();
+            let db_path = db_path();
+            let prefs_path = db_path.as_deref().ok().map(Prefs::path_next_to);
             let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
             tokens_for(prefs.theme).install(cx);
             let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
@@ -1315,7 +1383,7 @@ fn main() {
                 KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
             ]);
 
-            let (store, mut startup_error) = open_store();
+            let (store, mut startup_error) = open_store(db_path);
             let state = match AppState::load(store) {
                 Ok(state) => state,
                 Err(err) => {

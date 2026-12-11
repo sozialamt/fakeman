@@ -67,6 +67,7 @@ const DATATYPE: &str = "Datatype";
 const DATE: &str = "Date";
 const FINANCE: &str = "Finance";
 const STATIC: &str = "Static";
+const TEMPLATE: &str = "Template";
 
 const fn simple(
     key: &'static str,
@@ -503,4 +504,19 @@ pub static CATALOG: &[GeneratorDef] = &[
     simple("static.null", STATIC, "Null", ValueKind::Null, |_, _| {
         Value::Null
     }),
+    GeneratorDef {
+        key: super::template::KEY,
+        category: TEMPLATE,
+        label: "Text template",
+        output: ValueKind::String,
+        params: &[ParamDef {
+            name: "template",
+            label: "Template",
+            kind: ParamKind::Template {
+                default: super::template::DEFAULT,
+            },
+        }],
+        check: Some(super::template::check),
+        generate: super::template::generate,
+    },
 ];
