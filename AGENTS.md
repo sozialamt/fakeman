@@ -11,8 +11,8 @@ Cargo workspace, three crates. `default-members` is only `fakeman-app`, so alway
 | Crate | What lives there |
 | --- | --- |
 | `crates/fakeman-core` | Headless domain logic. `model.rs` (`Endpoint`, `Method`, `Field`, `Header`), `generators/` (catalog in `catalog.rs`, text templates in `template.rs`), `body.rs` (`build_body`, `encode_body`, `content_type`, query building), `runner.rs` (tokio + reqwest, `RunEvent` stream), `curl.rs` (cURL parser), `locale.rs`, `rng.rs` (`GenContext`). Integration tests in `tests/` (`runner.rs` uses wiremock, `curl.rs`). Debug CLI: `examples/send.rs`. |
-| `crates/fakeman-store` | SQLite via rusqlite. `lib.rs` (`Store`, `MIGRATION_STEPS`), `records.rs` (plain records), `migrations/NNNN_*.sql`, tests in `tests/store.rs`. Does **not** depend on `fakeman-core`. |
-| `crates/fakeman-app` | The GPUI binary `fakeman`. `main.rs` (startup, `FAKEMAN_DB`, window, actions), `state.rs` (`AppState`, autosave), `mapping.rs` (store records ↔ core types), `editor.rs` (field table, generator picker), `response.rs` (sending, response panel), `json_view.rs`, `import.rs` (cURL dialog), `transfer.rs` (JSON import/export format), `prefs.rs` (`settings.json`), `theme.rs` (all design tokens), `assets.rs`, `build.rs` (Windows icon). |
+| `crates/fakeman-store` | SQLite via rusqlite. `lib.rs` (`Store`, `MIGRATION_STEPS`), `records.rs` (plain records), `migrations/NNNN_*.sql`, tests in `tests/store.rs` and `tests/migrations.rs` (upgrade matrix over `tests/fixtures/schema/vN.sql`). Does **not** depend on `fakeman-core`. |
+| `crates/fakeman-app` | The GPUI binary `fakeman`. `main.rs` (`FAKEMAN_DB`, window, actions), `startup.rs` (opening the database at launch, with its tests), `state.rs` (`AppState`, autosave), `mapping.rs` (store records ↔ core types), `editor.rs` (field table, generator picker), `response.rs` (sending, response panel), `json_view.rs`, `import.rs` (cURL dialog), `transfer.rs` (JSON import/export format), `prefs.rs` (`settings.json`), `theme.rs` (all design tokens), `assets.rs`, `build.rs` (Windows icon). |
 
 GPUI comes only through `gpui-kit`, pinned to a git rev in the root `Cargo.toml`. Never add a direct GPUI dependency; bump the rev deliberately and on its own.
 
@@ -75,13 +75,13 @@ Breaking one of these is a bug even if every test passes.
 **Database and migrations**
 - Migrations are append-only. To change the schema, add `crates/fakeman-store/migrations/NNNN_<what>.sql` with the next number and append it to `MIGRATION_STEPS` in `crates/fakeman-store/src/lib.rs`. Never edit, renumber, reorder or delete a migration that has shipped. A migration has shipped once it is on any pushed branch someone may have run against a real database.
 - Before numbering a migration, check open PRs for one that already takes that number.
-- Every migration comes with a test that opens a database at the previous schema with the new code and checks the data survives (see `opens_a_v1_database` in `crates/fakeman-store/tests/store.rs`).
-- The user's database may be at a newer schema than the build (they run other branches). That must surface as an error in the window, never a crash.
+- Every migration comes with an upgrade fixture: add `crates/fakeman-store/tests/fixtures/schema/vN.sql` with representative rows for the new version. `tests/migrations.rs` upgrades every fixture to the latest schema and fails until the fixture exists.
+- The user's database may be at a newer schema than the build (they run other branches). `Store` refuses it with a "newer fakeman" error and leaves the file untouched; that must surface as an error in the window, never a crash.
 - Generator keys (`person.firstName`) are stored in the database and are a public contract: never rename one, only deprecate. Unknown keys load as `Unknown generator (<key>)`; unknown parameters are ignored; an unknown method name loads as POST.
 - `fakeman-store` keeps its own records and never depends on `fakeman-core`; mapping lives in `fakeman-app/src/mapping.rs`.
 
 **Startup never panics**
-- The app must start whatever is on disk: missing, corrupt, locked or newer-schema database, broken `settings.json`, odd `FAKEMAN_DB` values. Errors are shown in the window (see `open_store` and the startup notification in `main.rs`); the app falls back to an in-memory database and says changes will not be saved.
+- The app must start whatever is on disk: missing, corrupt, locked or newer-schema database, broken `settings.json`, odd `FAKEMAN_DB` values. Errors are shown in the window (see `startup.rs` and its tests); the app falls back to an in-memory database and says changes will not be saved.
 - No `unwrap`, `expect` or `panic!` on any path that touches user data, files or the environment during startup. Release builds use `windows_subsystem = "windows"`, so there is no console: a panic is a silent crash the user cannot report.
 
 **Never touch the user's real database**
