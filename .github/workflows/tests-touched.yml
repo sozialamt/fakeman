@@ -1,0 +1,24 @@
+name: Tests touched
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests-touched:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-tests-needed') }}
+        run: python3 .github/scripts/tests_touched.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+      - if: ${{ contains(github.event.pull_request.labels.*.name, 'no-tests-needed') }}
+        run: echo "Skipped - the PR has the no-tests-needed label."

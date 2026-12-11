@@ -36,16 +36,24 @@ See [docs/PLAN.md](docs/PLAN.md) for the architecture and phases.
 
 ## CI
 
-CI is manual while fakeman is in development: nothing runs on push or on pull requests. Run it from the Actions tab (Actions → CI → Run workflow), or with:
+CI runs on every push to `main` and `capy/templates` and on every pull request, whatever its base. A new push to the same branch or pull request cancels the run still in progress. The CI workflow (`.github/workflows/ci.yml`) has three jobs:
+
+- `fmt`: `cargo fmt --all --check` (Ubuntu)
+- `clippy`: `cargo clippy --workspace --all-targets --locked -- -D warnings` (Windows)
+- `test`: `cargo test --workspace --locked`, then `cargo build -p fakeman-app --locked` (Windows)
+
+Windows is the only platform checked by default. A `macos` job runs clippy, tests and the build on macOS when you tick the `macos` input on a manual run, or on every run once the repository variable `ENABLE_MACOS` is `true` (Settings → Secrets and variables → Actions → Variables). To run CI by hand on any branch:
 
 ```sh
 gh workflow run ci.yml --ref <branch>
 gh workflow run ci.yml --ref <branch> -f macos=true   # also run macOS
 ```
 
-Windows is the only platform checked by default. macOS uses the same steps and runs when you tick the `macos` input on a manual run, or on every run once the repository variable `ENABLE_MACOS` is `true` (Settings → Secrets and variables → Actions → Variables).
+Pull requests also run the Tests touched workflow (`.github/workflows/tests-touched.yml`). Its `tests-touched` job fails when the pull request changes files under `crates/*/src/` but no tests. Changing a file under `crates/*/tests/`, a `tests.rs` or `*_tests.rs` file, anything in a `fixtures/` directory, or a line at or below the first `#[cfg(test)]` in a source file counts as a test change. When a change really needs no test, add the `no-tests-needed` label to the pull request; the job reruns and passes. To check a branch locally:
 
-To make CI automatic again, add the `push` (branches: `main`) and `pull_request` triggers back to `.github/workflows/ci.yml`.
+```sh
+python3 .github/scripts/tests_touched.py origin/capy/templates HEAD
+```
 
 ## Release
 
