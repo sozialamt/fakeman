@@ -253,9 +253,9 @@ Each phase lists its deliverable and how it is verified.
 - Initialise a git repository in the `fakeman` folder and a Cargo workspace with the three crates.
 - Add gpui-kit as a git dependency and use the GPUI revision it pins.
 - Build a "hello window" that opens a gpui-kit-styled window with a resizable sidebar/main split, a button, and an input, on Windows (macOS opt-in).
-- Add `rustfmt`, `clippy` (deny warnings), and a CI workflow (GitHub Actions on `windows-latest`, with an opt-in `macos-latest` job) that runs fmt, clippy, and tests and builds the app. During development the workflow is manual-only (`workflow_dispatch`); see README, "CI".
+- Add `rustfmt`, `clippy` (deny warnings), and a CI workflow (GitHub Actions on `windows-latest`, with an opt-in `macos-latest` job) that runs fmt, clippy, and tests and builds the app. It runs on pushes to `main` and on pull requests; see README, "CI".
 
-**Done when** `cargo run -p fakeman-app` opens the window on Windows and `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace` and `cargo build -p fakeman-app` pass locally on the Windows PC. CI is manual during development and is not a gate; its macOS job runs only when opted in. This phase exists to surface GPUI toolchain issues (MSVC and Windows SDK on Windows) before any real UI work. The code stays cross-platform (Cmd shortcuts, macOS data directory, `cfg(target_os)` branches), so turning macOS on later needs no code changes.
+**Done when** `cargo run -p fakeman-app` opens the window on Windows and `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace` and `cargo build -p fakeman-app` pass locally on the Windows PC. CI runs on every push and pull request; its macOS job runs only when opted in. This phase exists to surface GPUI toolchain issues (MSVC and Windows SDK on Windows) before any real UI work. The code stays cross-platform (Cmd shortcuts, macOS data directory, `cfg(target_os)` branches), so turning macOS on later needs no code changes.
 
 ### Phase 1 — Core domain and generator catalog
 

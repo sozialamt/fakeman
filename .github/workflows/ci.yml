@@ -1,11 +1,9 @@
 name: CI
 
-# Manual-only during development; see "CI" in README.md. To run CI automatically
-# again, add back:
-#   push:
-#     branches: [main]
-#   pull_request:
 on:
+  push:
+    branches: [main, capy/templates]
+  pull_request:
   workflow_dispatch:
     inputs:
       macos:
@@ -21,13 +19,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  windows:
-    uses: ./.github/workflows/check.yml
-    with:
-      os: windows-latest
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - run: cargo build -p fakeman-app --locked
 
   macos:
     if: vars.ENABLE_MACOS == 'true' || inputs.macos
-    uses: ./.github/workflows/check.yml
-    with:
-      os: macos-latest
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build -p fakeman-app --locked
