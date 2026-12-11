@@ -21,6 +21,9 @@ const MIGRATION_STEPS: &[M<'static>] = &[
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_STEPS);
 
+/// The schema version this build migrates to, stored in SQLite's `user_version`.
+pub const SCHEMA_VERSION: u32 = MIGRATION_STEPS.len() as u32;
+
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +44,10 @@ pub enum Error {
     OutOfRange(&'static str),
     #[error("reorder must list every endpoint exactly once")]
     InvalidOrder,
+    #[error(
+        "database was created by a newer fakeman (schema version {found}, this version supports up to {supported}); update fakeman to open it"
+    )]
+    NewerSchema { found: i64, supported: u32 },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -71,6 +78,7 @@ impl Store {
     /// schema. A database created by this call gets the sample endpoint.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
+        check_version(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let (mut store, first_launch) = Self::init(conn)?;
         if first_launch {
@@ -86,8 +94,8 @@ impl Store {
 
     /// Returns the migrated store and whether the database was brand new.
     fn init(mut conn: Connection) -> Result<(Self, bool)> {
+        let version = check_version(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         MIGRATIONS.to_latest(&mut conn)?;
         Ok((Store { conn }, version == 0))
     }
@@ -306,6 +314,19 @@ fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
     Ok(endpoint)
 }
 
+/// Reads the schema version and refuses a database from a newer fakeman before anything
+/// writes to it.
+fn check_version(conn: &Connection) -> Result<i64> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > i64::from(SCHEMA_VERSION) {
+        return Err(Error::NewerSchema {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(version)
+}
+
 /// Loads the generated fields of `table` (`fields` or `query_params`) in position order.
 fn load_fields(conn: &Connection, table: &str, id: EndpointId) -> Result<Vec<FieldRecord>> {
     let mut stmt = conn.prepare(&format!(
@@ -376,5 +397,28 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         super::MIGRATIONS.validate().unwrap();
+    }
+
+    #[test]
+    fn every_migration_file_is_registered() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".sql"))
+            .collect();
+        names.sort();
+        for (number, name) in (1..).zip(&names) {
+            assert!(
+                name.starts_with(&format!("{number:04}_")),
+                "migration {name} is out of sequence; expected {number:04}_*.sql"
+            );
+        }
+        assert_eq!(
+            names.len(),
+            super::MIGRATION_STEPS.len(),
+            "every file in migrations/ must be listed in MIGRATION_STEPS"
+        );
+        assert_eq!(super::SCHEMA_VERSION as usize, names.len());
     }
 }
