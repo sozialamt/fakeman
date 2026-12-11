@@ -1626,6 +1626,7 @@ dependencies = [
  "fakeman-core",
  "fakeman-store",
  "gpui-kit",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

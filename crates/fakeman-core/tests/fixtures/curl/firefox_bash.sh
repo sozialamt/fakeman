@@ -1,0 +1,16 @@
+curl 'https://api.example.com/v1/login' \
+  --compressed \
+  -X POST \
+  -H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0' \
+  -H 'Accept: */*' \
+  -H 'Accept-Language: en-US,en;q=0.5' \
+  -H 'Accept-Encoding: gzip, deflate, br, zstd' \
+  -H 'Content-Type: application/x-www-form-urlencoded; charset=UTF-8' \
+  -H 'X-Requested-With: XMLHttpRequest' \
+  -H 'Origin: https://app.example.com' \
+  -H 'Connection: keep-alive' \
+  -H 'Referer: https://app.example.com/login' \
+  -H 'Cookie: session=abc123' \
+  -H 'Sec-Fetch-Dest: empty' \
+  -H 'Priority: u=0' \
+  --data-raw 'username=lena%40example.com&password=p%26ss+word&remember=on'

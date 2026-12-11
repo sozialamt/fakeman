@@ -42,21 +42,7 @@ fn query(request: &CurlRequest) -> Vec<(String, String)> {
     build_query(&request.query, &mut GenContext::seeded(1)).unwrap()
 }
 
-const CHROME_BASH: &str = r#"curl 'https://api.example.com/v1/users?team=7' \
-  -H 'accept: application/json, text/plain, */*' \
-  -H 'accept-language: en-US,en;q=0.9,de;q=0.8' \
-  -H 'authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.c2lnbmF0dXJl' \
-  -H 'content-type: application/json' \
-  -b 'session=abc123; theme=dark' \
-  -H 'origin: https://app.example.com' \
-  -H 'priority: u=1, i' \
-  -H 'referer: https://app.example.com/users/new' \
-  -H 'sec-ch-ua: "Chromium";v="131", "Not_A Brand";v="24"' \
-  -H 'sec-ch-ua-mobile: ?0' \
-  -H 'sec-ch-ua-platform: "Windows"' \
-  -H 'sec-fetch-mode: cors' \
-  -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
-  --data-raw '{"firstname":"Lena","lastname":"Ström","age":31,"score":9.5,"admin":false,"manager":null,"address":{"city":"Berlin","geo":{"lat":52.52}},"tags":["a","b"]}'"#;
+const CHROME_BASH: &str = include_str!("fixtures/curl/chrome_bash.sh");
 
 #[test]
 fn chrome_bash() {
@@ -127,13 +113,7 @@ fn chrome_bash() {
 
 /// Chrome's "Copy as cURL (cmd)" for a JSON body with a quote-heavy header, a
 /// percent sign, ampersands and a Windows path.
-const CHROME_CMD: &str = r#"curl ^"https://api.example.com/v1/users?team=7^&sort=name^" ^
-  -H ^"accept: application/json, text/plain, */*^" ^
-  -H ^"content-type: application/json^" ^
-  -b ^"session=abc123; theme=dark^" ^
-  -H ^"sec-ch-ua: ^\^"Chromium^\^";v=^\^"131^\^", ^\^"Not_A Brand^\^";v=^\^"24^\^"^" ^
-  -H ^"user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36^" ^
-  --data-raw ^"^{^\^"firstname^\^":^\^"Lena^\^",^\^"age^\^":31,^\^"note^\^":^\^"50^% off ^&^& 100^%^25 more^\^",^\^"path^\^":^\^"C:^\^\^\^\temp^\^",^\^"quote^\^":^\^"say ^\^\^\^"hi^\^\^\^"^\^"^}^""#;
+const CHROME_CMD: &str = include_str!("fixtures/curl/chrome_cmd.cmd");
 
 #[test]
 fn chrome_cmd() {
@@ -177,22 +157,7 @@ fn chrome_cmd_form_with_newline() {
     );
 }
 
-const FIREFOX: &str = r#"curl 'https://api.example.com/v1/login' \
-  --compressed \
-  -X POST \
-  -H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0' \
-  -H 'Accept: */*' \
-  -H 'Accept-Language: en-US,en;q=0.5' \
-  -H 'Accept-Encoding: gzip, deflate, br, zstd' \
-  -H 'Content-Type: application/x-www-form-urlencoded; charset=UTF-8' \
-  -H 'X-Requested-With: XMLHttpRequest' \
-  -H 'Origin: https://app.example.com' \
-  -H 'Connection: keep-alive' \
-  -H 'Referer: https://app.example.com/login' \
-  -H 'Cookie: session=abc123' \
-  -H 'Sec-Fetch-Dest: empty' \
-  -H 'Priority: u=0' \
-  --data-raw 'username=lena%40example.com&password=p%26ss+word&remember=on'"#;
+const FIREFOX: &str = include_str!("fixtures/curl/firefox_bash.sh");
 
 #[test]
 fn firefox() {
