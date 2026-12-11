@@ -30,7 +30,7 @@ Branch names: `capy/<topic>` for agent work, any short descriptive name otherwis
 
 ## Commands
 
-Use the current stable Rust (CI installs the latest stable). An older stable fails to build `gpui-pre-macos` with `E0658` (`result_option_map_or_default`); run `rustup update stable` rather than working around it.
+The Rust version is pinned in `rust-toolchain.toml` (1.98, also `rust-version` in `Cargo.toml`); rustup picks it up locally and CI installs it with `rustup toolchain install`. 1.97 and older fail to build `gpui-pre-macos` (`E0658`, `result_option_map_or_default`). Change the pin only on purpose, in its own PR, and keep the file, `rust-version` and README in step.
 
 Run from the repo root. These are exactly what CI runs:
 

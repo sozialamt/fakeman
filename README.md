@@ -25,7 +25,7 @@ The **Data language** picker in the Body tab sets the locale of an endpoint's fa
 
 ## Development
 
-Requires stable Rust. On Windows, use the MSVC toolchain with the Visual Studio "Desktop development with C++" workload; on macOS, the Xcode Command Line Tools.
+Requires the Rust version pinned in `rust-toolchain.toml` (currently 1.98); rustup installs it automatically, or run `rustup toolchain install` in the repo. On Windows, use the MSVC toolchain with the Visual Studio "Desktop development with C++" workload; on macOS, the Xcode Command Line Tools.
 
 ```sh
 cargo run -p fakeman-app

@@ -4,7 +4,7 @@ Thanks for helping. The rules for changing the code (project layout, commands, d
 
 ## Setting up
 
-Install stable Rust. On Windows, use the MSVC toolchain with the Visual Studio "Desktop development with C++" workload; on macOS, the Xcode Command Line Tools. Then `cargo run -p fakeman-app`. When trying things out, point `FAKEMAN_DB` at a scratch file so your own endpoints stay untouched (see [README.md](README.md)).
+Install Rust with rustup; the repo pins its version in `rust-toolchain.toml`. On Windows, use the MSVC toolchain with the Visual Studio "Desktop development with C++" workload; on macOS, the Xcode Command Line Tools. Then `cargo run -p fakeman-app`. When trying things out, point `FAKEMAN_DB` at a scratch file so your own endpoints stay untouched (see [README.md](README.md)).
 
 ## Proposing a change
 

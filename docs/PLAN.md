@@ -31,7 +31,7 @@ This document describes the target architecture and the phases to build it in. E
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Language | Rust (stable, edition 2024) | Requirement. |
+| Language | Rust (stable, pinned in `rust-toolchain.toml`, edition 2024) | Requirement. |
 | GUI | [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) | Requirement. GPUI is not published as a stable crate; it comes in through gpui-kit as the `gpui-pre` snapshot that gpui-kit pins, so fakeman pins gpui-kit to a git revision and never depends on GPUI directly. |
 | Components | [gpui-kit](https://github.com/longbridge/gpui-kit) (formerly gpui-component) | Used for interaction primitives: text input (and later the JSON editor/viewer), checkbox, radio, select/dropdown, resizable panels, the window title bar, and toasts. Layout and visual styling are fakeman's own, built from plain GPUI elements and a Postman-style design-tokens module (`fakeman-app/src/theme.rs`) that also restyles gpui-kit's primitives. gpui-kit pins its own GPUI revision, so fakeman uses **the GPUI revision gpui-kit pins** rather than choosing one independently. |
 | Fake data | [`fake`](https://crates.io/crates/fake) 5.x | The established Rust port of the Faker idea, with names, addresses, internet, company, lorem, phone, dates, UUIDs, and locales. |
