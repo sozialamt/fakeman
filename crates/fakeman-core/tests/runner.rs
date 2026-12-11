@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fakeman_core::{
@@ -12,7 +13,7 @@ use fakeman_core::{
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 fn field(name: &str, key: &str) -> Field {
     Field {
@@ -51,7 +52,7 @@ fn request(url: String, format: BodyFormat, count: u32, delay_ms: u64) -> RunReq
 }
 
 /// wiremock needs a tokio runtime of its own; the runner keeps its runtime private.
-fn server(rt: &Runtime, response: ResponseTemplate) -> MockServer {
+fn server(rt: &Runtime, response: impl Respond + 'static) -> MockServer {
     rt.block_on(async {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -196,35 +197,60 @@ fn user_content_type_header_overrides_the_default() {
     assert_eq!(values, ["application/vnd.api+json"]);
 }
 
+/// Timing is checked only where causality makes it exact: the server records when each
+/// request arrives, and the next request cannot leave before the previous response plus the
+/// delay. Waiting after the last request is caught with a delay far longer than any run.
 #[test]
 fn delay_is_waited_between_requests_but_not_after_the_last() {
     let rt = Runtime::new().unwrap();
-    let server = server(&rt, ResponseTemplate::new(200));
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let arrivals = Arc::clone(&arrivals);
+        move |_: &Request| {
+            arrivals.lock().unwrap().push(Instant::now());
+            ResponseTemplate::new(200)
+        }
+    };
+    let server = server(&rt, recorder);
     let runner = Runner::new().unwrap();
-    let delay = Duration::from_millis(300);
     let url = format!("{}/users", server.uri());
+
+    let delay = Duration::from_millis(300);
     let events = collect(
         runner
             .run(
-                request(url, BodyFormat::Json, 3, 300),
+                request(url.clone(), BodyFormat::Json, 3, 300),
                 CancellationToken::new(),
             )
             .unwrap(),
     );
     assert_eq!(events.len(), 5);
-    for pair in events[1..4].windows(2) {
-        let gap = pair[1].0 - pair[0].0;
-        assert!(gap >= delay, "gap between requests was {gap:?}");
-        assert!(gap < delay * 3, "gap between requests was {gap:?}");
+    assert!(summary(&events).elapsed >= delay * 2);
+    let arrived = arrivals.lock().unwrap().clone();
+    assert_eq!(arrived.len(), 3);
+    for pair in arrived.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= delay, "requests arrived {gap:?} apart");
     }
-    let tail = events[4].0 - events[3].0;
-    assert!(
-        tail < delay / 2,
-        "run waited {tail:?} after the last request"
+
+    let long_delay = Duration::from_secs(60);
+    let started = Instant::now();
+    let events = collect(
+        runner
+            .run(
+                request(url, BodyFormat::Json, 1, 60_000),
+                CancellationToken::new(),
+            )
+            .unwrap(),
     );
-    let summary = summary(&events);
-    assert!(summary.elapsed >= delay * 2);
-    assert_eq!(received(&rt, &server).len(), 3);
+    let waited = started.elapsed();
+    assert_eq!(events.len(), 3);
+    assert!(
+        waited < long_delay / 2,
+        "a single request took {waited:?}; the run waited after its last request"
+    );
+    assert!(summary(&events).elapsed < long_delay / 2);
+    assert_eq!(received(&rt, &server).len(), 4);
 }
 
 #[test]

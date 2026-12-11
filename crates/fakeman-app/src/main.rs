@@ -7,6 +7,7 @@ mod json_view;
 mod mapping;
 mod prefs;
 mod response;
+mod startup;
 mod state;
 mod theme;
 mod transfer;
@@ -17,9 +18,10 @@ use anyhow::Context as _;
 use assets::FakemanAssets;
 use editor::{RequestEditor, RequestTab};
 use fakeman_core::{Endpoint, EndpointId as CoreEndpointId, Method};
-use fakeman_store::{EndpointId, Store};
+use fakeman_store::EndpointId;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
+    alert::Alert,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
@@ -81,6 +83,8 @@ struct FakemanWindow {
     sidebar_view: SidebarView,
     prefs: Prefs,
     prefs_path: Option<PathBuf>,
+    /// Why the database could not be opened, shown as a banner until dismissed.
+    startup_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,6 +93,7 @@ impl FakemanWindow {
         state: Entity<AppState>,
         prefs: Prefs,
         prefs_path: Option<PathBuf>,
+        startup_error: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -145,6 +150,7 @@ impl FakemanWindow {
             sidebar_view: SidebarView::Collections,
             prefs,
             prefs_path,
+            startup_error: startup_error.map(SharedString::from),
             _subscriptions: subscriptions,
         };
         this.sync_editor(window, cx);
@@ -1248,6 +1254,20 @@ impl FakemanWindow {
         }
     }
 
+    /// The banner explaining why the database could not be opened. It lives in the window
+    /// rather than a notification, which needs the window's root to exist first.
+    fn startup_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let message = self.startup_error.clone()?;
+        Some(
+            Alert::error("startup-error", message)
+                .banner()
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.startup_error = None;
+                    cx.notify();
+                })),
+        )
+    }
+
     fn status_bar(&self, t: &Tokens) -> impl IntoElement {
         h_flex()
             .h(dim::STATUS_BAR_HEIGHT)
@@ -1299,6 +1319,7 @@ impl Render for FakemanWindow {
             .bg(t.bg_app)
             .text_color(t.text)
             .child(self.header(&t, cx))
+            .children(self.startup_banner(cx))
             .child(
                 h_flex().flex_1().min_h_0().child(
                     div().flex_1().min_w_0().h_full().child(
@@ -1343,24 +1364,6 @@ fn db_path() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Opens the database at `path`, creating its folder. If that fails, the app
-/// runs on an empty in-memory database and says so, rather than not starting.
-fn open_store(path: anyhow::Result<PathBuf>) -> (Store, Option<String>) {
-    let opened = path.and_then(|path| {
-        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        Store::open(&path).with_context(|| format!("opening {}", path.display()))
-    });
-    match opened {
-        Ok(store) => (store, None),
-        Err(err) => (
-            Store::open_in_memory().expect("an in-memory database always opens"),
-            Some(format!("{err:#}. Changes will not be saved.")),
-        ),
-    }
-}
-
 fn main() {
     gpui_kit::application()
         .with_assets(FakemanAssets)
@@ -1383,17 +1386,10 @@ fn main() {
                 KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
             ]);
 
-            let (store, mut startup_error) = open_store(db_path);
-            let state = match AppState::load(store) {
-                Ok(state) => state,
-                Err(err) => {
-                    startup_error = Some(format!("{err:#}"));
-                    AppState::load(
-                        Store::open_in_memory().expect("an in-memory database always opens"),
-                    )
-                    .expect("an empty database always loads")
-                }
-            };
+            let startup::Startup {
+                state,
+                error: mut startup_error,
+            } = startup::open(db_path);
             let state = cx.new(|_| state);
 
             let mut options = TitleBar::window_options();
@@ -1409,11 +1405,15 @@ fn main() {
             );
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                if let Some(message) = startup_error.take() {
-                    window.push_notification(Notification::error(message).title("Database"), cx);
-                }
                 cx.new(|cx| {
-                    FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+                    FakemanWindow::new(
+                        state.clone(),
+                        prefs.clone(),
+                        prefs_path.clone(),
+                        startup_error.take(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .expect("failed to open the fakeman window");
