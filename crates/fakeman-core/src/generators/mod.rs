@@ -96,7 +96,8 @@ pub enum ParamKind {
 }
 
 impl ParamKind {
-    fn default_value(self) -> Value {
+    /// Returns the JSON value used when this parameter is missing or null.
+    pub fn default_value(self) -> Value {
         match self {
             ParamKind::Int { default, .. } => Value::from(default),
             ParamKind::Number { default } => number_value(default),

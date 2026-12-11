@@ -45,7 +45,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 if let Some(payload) = payload {
-                    println!("  sent: {}", payload.encoded);
+                    println!("  url: {}", payload.url);
+                    if let Some(body) = &payload.body {
+                        println!("  sent: {}", body.encoded);
+                    }
                 }
                 if let Ok(response) = &outcome.result {
                     for (name, value) in &response.headers {

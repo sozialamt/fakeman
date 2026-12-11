@@ -1,40 +1,58 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
+mod editor;
+mod json_view;
 mod mapping;
+mod prefs;
+mod response;
 mod state;
 mod theme;
+mod transfer;
 
-use fakeman_core::{BodyFormat, Endpoint};
+use std::path::PathBuf;
+
+use anyhow::Context as _;
+use assets::FakemanAssets;
+use editor::{RequestEditor, RequestTab};
+use fakeman_core::{Endpoint, Method};
 use fakeman_store::{EndpointId, Store};
-use gpui_kit::assets::AllAssets;
 use gpui_kit::component::{
-    Icon, IconName, TitleBar, WindowExt as _,
-    button::ButtonVariant,
-    checkbox::Checkbox,
+    Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
+    button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     notification::Notification,
-    radio::Radio,
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use prefs::{Prefs, SavedBounds, ThemeChoice};
+use response::ResponsePanel;
 use state::{AppState, StateError};
-use theme::{ActiveTokens as _, Method, Tokens, corner, dim, font_size, spacing};
+use theme::{ActiveTokens as _, Tokens, corner, dim, font_size, method_label, spacing};
 
 const WORKSPACE: &str = "My Workspace";
 
-actions!(fakeman, [NewEndpoint, DuplicateEndpoint]);
+const SEND_TOOLTIP: &str = if cfg!(target_os = "macos") {
+    "Send (Cmd+Enter)"
+} else {
+    "Send (Ctrl+Enter)"
+};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RequestTab {
-    Body,
-    Headers,
-    Run,
-}
+actions!(
+    fakeman,
+    [
+        NewEndpoint,
+        DuplicateEndpoint,
+        SendRequest,
+        CancelRun,
+        SaveEndpoint
+    ]
+);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
@@ -56,14 +74,25 @@ struct FakemanWindow {
     rename: Option<Rename>,
     shown: Option<EndpointId>,
     request_tab: RequestTab,
+    editor: Option<Entity<RequestEditor>>,
+    response: Entity<ResponsePanel>,
     sidebar_view: SidebarView,
+    prefs: Prefs,
+    prefs_path: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl FakemanWindow {
-    fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        state: Entity<AppState>,
+        prefs: Prefs,
+        prefs_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or paste text"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search collections"));
+        let response = cx.new(|cx| ResponsePanel::new(state.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(&url, window, |this, url, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -83,10 +112,19 @@ impl FakemanWindow {
                 window.push_notification(Notification::error(message.clone()).title("fakeman"), cx);
             }),
             cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe(&response, |_, _, cx| cx.notify()),
         ];
         let flush_state = state.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
             flush_state.update(cx, |state, cx| state.flush_or_report(cx));
+            let bounds = SavedBounds::from_window(window.window_bounds());
+            this.update(cx, |this, _| {
+                this.prefs.window = Some(bounds);
+                // Nothing can be reported once the window is closing.
+                let _ = this.save_prefs();
+            })
+            .ok();
             true
         });
         let focus = cx.focus_handle();
@@ -100,15 +138,19 @@ impl FakemanWindow {
             rename: None,
             shown: None,
             request_tab: RequestTab::Body,
+            editor: None,
+            response,
             sidebar_view: SidebarView::Collections,
+            prefs,
+            prefs_path,
             _subscriptions: subscriptions,
         };
-        this.sync_url(window, cx);
+        this.sync_editor(window, cx);
         this
     }
 
     /// Runs a state change, reports a failure as a notification, and points
-    /// the URL input at the endpoint that is selected afterwards.
+    /// the editor at the endpoint that is selected afterwards.
     fn update_state<R>(
         &mut self,
         window: &mut Window,
@@ -120,7 +162,7 @@ impl FakemanWindow {
             cx.notify();
             result
         });
-        self.sync_url(window, cx);
+        self.sync_editor(window, cx);
         result
             .map_err(|err| {
                 window.push_notification(
@@ -131,15 +173,22 @@ impl FakemanWindow {
             .ok()
     }
 
-    fn sync_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         if state.selected() == self.shown {
             return;
         }
         self.shown = state.selected();
-        let url = state.draft().map(|d| d.url.clone()).unwrap_or_default();
+        let draft = state.draft().cloned();
+        let url = draft
+            .as_ref()
+            .map(|draft| draft.url.clone())
+            .unwrap_or_default();
         self.url
             .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.editor = draft.as_ref().map(|draft| {
+            cx.new(|cx| RequestEditor::new(self.state.clone(), draft, self.request_tab, window, cx))
+        });
         cx.notify();
     }
 
@@ -170,6 +219,123 @@ impl FakemanWindow {
         if let Some(id) = self.state.read(cx).selected() {
             self.duplicate(id, window, cx);
         }
+    }
+
+    fn save_prefs(&self) -> std::io::Result<()> {
+        match &self.prefs_path {
+            Some(path) => self.prefs.save(path),
+            None => Ok(()),
+        }
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.theme = self.prefs.theme.toggled();
+        tokens_for(self.prefs.theme).install(cx);
+        cx.refresh_windows();
+        if let Err(err) = self.save_prefs() {
+            window.push_notification(
+                Notification::error(format!("Could not save settings: {err}")).title("fakeman"),
+                cx,
+            );
+        }
+    }
+
+    fn on_save(&mut self, _: &SaveEndpoint, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.flush_or_report(cx));
+    }
+
+    fn notify(window: &mut Window, cx: &mut App, result: anyhow::Result<String>) {
+        let notification = match result {
+            Ok(message) => Notification::success(message),
+            Err(err) => Notification::error(format!("{err:#}")),
+        };
+        window.push_notification(notification.title("fakeman"), cx);
+    }
+
+    /// Asks for a JSON file and adds its endpoints to the list.
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match paths.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let parsed = std::fs::read_to_string(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| transfer::from_json(&text))
+                .with_context(|| format!("importing {}", path.display()));
+            this.update_in(cx, |this, window, cx| match parsed {
+                Ok(endpoints) => {
+                    if let Some(count) =
+                        this.update_state(window, cx, |state| state.import(endpoints))
+                    {
+                        let noun = if count == 1 { "endpoint" } else { "endpoints" };
+                        Self::notify(window, cx, Ok(format!("Imported {count} {noun}.")));
+                    }
+                }
+                Err(err) => Self::notify(window, cx, Err(err)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes every endpoint to a JSON file the user picks.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let exported = self
+            .state
+            .update(cx, |state, _| state.export_all())
+            .and_then(|endpoints| Ok((endpoints.len(), transfer::to_json(&endpoints)?)));
+        let (count, text) = match exported {
+            Ok(exported) => exported,
+            Err(err) => return Self::notify(window, cx, Err(err.context("exporting endpoints"))),
+        };
+        let dir = directories::UserDirs::new()
+            .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_path_buf())
+            .unwrap_or_default();
+        let path = cx.prompt_for_new_path(&dir, Some(transfer::DEFAULT_FILE_NAME));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let result = std::fs::write(&path, text)
+                .with_context(|| format!("writing {}", path.display()))
+                .map(|()| {
+                    let noun = if count == 1 { "endpoint" } else { "endpoints" };
+                    format!("Exported {count} {noun} to {}.", path.display())
+                });
+            cx.update(|window, cx| Self::notify(window, cx, result))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn on_send(&mut self, _: &SendRequest, _: &mut Window, cx: &mut Context<Self>) {
+        self.send(cx);
+    }
+
+    fn on_cancel_run(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.state.read(cx).selected() {
+            self.response.update(cx, |response, _| response.cancel(id));
+        }
+    }
+
+    /// Saves the draft and sends it with its run settings.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.state.read(cx).draft().cloned() else {
+            return;
+        };
+        self.state.update(cx, |state, cx| state.flush_or_report(cx));
+        self.response
+            .update(cx, |response, cx| response.send(&draft, cx));
     }
 
     fn start_rename(&mut self, id: EndpointId, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +391,8 @@ impl FakemanWindow {
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.update_state(window, cx, |state| state.delete(id));
+                        this.response
+                            .update(cx, |response, cx| response.forget(id, cx));
                     })
                     .ok();
                     true
@@ -232,7 +400,11 @@ impl FakemanWindow {
         });
     }
 
-    fn header(&self, t: &Tokens) -> impl IntoElement {
+    fn header(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme_icon, theme_label) = match self.prefs.theme {
+            ThemeChoice::Dark => ("icons/sun.svg", "Switch to light theme"),
+            ThemeChoice::Light => ("icons/moon.svg", "Switch to dark theme"),
+        };
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -303,8 +475,21 @@ impl FakemanWindow {
                         .gap(spacing::LG)
                         .items_center()
                         .text_color(t.text_muted)
-                        .child(Icon::new(IconName::Settings).size(dim::ICON_MD))
-                        .child(Icon::new(IconName::Bell).size(dim::ICON_MD)),
+                        .child(
+                            div()
+                                .id("toggle-theme")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.text))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(theme_label).build(window, cx)
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.toggle_theme(window, cx)
+                                    }),
+                                )
+                                .child(Icon::default().path(theme_icon).size(dim::ICON_MD)),
+                        ),
                 ),
         )
     }
@@ -372,7 +557,7 @@ impl FakemanWindow {
             .text_size(font_size::XS)
             .font_weight(FontWeight::BOLD)
             .text_color(t.method(method))
-            .child(method.label())
+            .child(method_label(method))
     }
 
     fn endpoint_list(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -417,7 +602,10 @@ impl FakemanWindow {
                             this.start_rename(id, window, cx);
                         }
                     }))
-                    .child(Self::method_tag(t, Method::Post))
+                    .child(Self::method_tag(
+                        t,
+                        Method::from_name(&endpoint.method).unwrap_or_default(),
+                    ))
                     .child(label)
                     .context_menu(move |menu, _, _| {
                         let action = |label: &'static str,
@@ -497,7 +685,12 @@ impl FakemanWindow {
                             .child(Self::small_button(t, "New").on_click(
                                 cx.listener(|this, _, window, cx| this.create(window, cx)),
                             ))
-                            .child(Self::small_button(t, "Import")),
+                            .child(Self::small_button(t, "Import").on_click(
+                                cx.listener(|this, _, window, cx| this.import(window, cx)),
+                            ))
+                            .child(Self::small_button(t, "Export").on_click(
+                                cx.listener(|this, _, window, cx| this.export(window, cx)),
+                            )),
                     ),
             )
             .child(
@@ -534,8 +727,7 @@ impl FakemanWindow {
                                     Input::new(&self.search).appearance(false).cleanable(true),
                                 ),
                             ),
-                    )
-                    .child(Icon::new(IconName::Ellipsis).size(dim::ICON_MD)),
+                    ),
             )
             .child(content)
     }
@@ -593,13 +785,22 @@ impl FakemanWindow {
                         }
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
-                    .child(
+                    // Middle-click closes any tab, like in a browser.
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.update_state(window, cx, |state| state.close_tab(id));
+                        }),
+                    )
+                    .child({
+                        let method = Method::from_name(&endpoint.method).unwrap_or_default();
                         div()
                             .text_size(font_size::XS)
                             .font_weight(FontWeight::BOLD)
-                            .text_color(t.method(Method::Post))
-                            .child(Method::Post.label()),
-                    )
+                            .text_color(t.method(method))
+                            .child(method_label(method))
+                    })
                     .child(div().truncate().child(endpoint.name.clone()))
                     .child(
                         div()
@@ -705,7 +906,73 @@ impl FakemanWindow {
             )
     }
 
+    /// The method button at the start of the request line, with a menu of every method.
+    fn method_picker(
+        &self,
+        t: &Tokens,
+        current: Method,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        // The dropdown wraps the button in a popover element of its own, so `h_full` would
+        // resolve against that wrapper rather than the request line. The button gets the
+        // line's inner height (inside its 1px borders) instead, and a custom size, since the
+        // named sizes set a fixed height of their own.
+        Button::new("method")
+            .ghost()
+            .with_size(Size::Size(px(0.)))
+            .rounded(ButtonRounded::None)
+            .w(dim::METHOD_SELECT_WIDTH)
+            .h(dim::REQUEST_LINE_HEIGHT - px(2.))
+            .accessibility_label("HTTP method")
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(spacing::SM)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(font_size::BASE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.method(current))
+                            .child(current.as_str()),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(dim::ICON_SM)
+                            .text_color(t.text_subtle),
+                    ),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for method in Method::ALL {
+                    let this = this.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(method.as_str())
+                            .checked(method == current)
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.set_method(method, cx)).ok();
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn set_method(&mut self, method: Method, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_method(method);
+            state.schedule_save(cx);
+            cx.notify();
+        });
+    }
+
     fn request_line(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let method = state.draft().map(|draft| draft.method).unwrap_or_default();
+        let running = state
+            .selected()
+            .is_some_and(|id| self.response.read(cx).is_running(id));
         h_flex()
             .flex_none()
             .px(spacing::XL)
@@ -723,23 +990,11 @@ impl FakemanWindow {
                         h_flex()
                             .w(dim::METHOD_SELECT_WIDTH)
                             .h_full()
-                            .px(spacing::LG)
+                            .flex_none()
                             .items_center()
-                            .justify_between()
                             .border_r_1()
                             .border_color(t.border_strong)
-                            .child(
-                                div()
-                                    .text_size(font_size::BASE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.method(Method::Post))
-                                    .child(Method::Post.label()),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(dim::ICON_SM)
-                                    .text_color(t.text_subtle),
-                            ),
+                            .child(self.method_picker(t, method, cx)),
                     )
                     .child(
                         div()
@@ -748,42 +1003,45 @@ impl FakemanWindow {
                             .child(Input::new(&self.url).appearance(false)),
                     ),
             )
-            .child(
+            .child(if running {
+                h_flex()
+                    .id("cancel")
+                    .w(dim::SEND_WIDTH)
+                    .h(dim::REQUEST_LINE_HEIGHT)
+                    .justify_center()
+                    .rounded(corner::MD)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg_raised)
+                    .hover(|s| s.bg(t.bg_hover))
+                    .cursor_pointer()
+                    .text_size(font_size::MD)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .tooltip(|window, cx| Tooltip::new("Cancel run (Esc)").build(window, cx))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.on_cancel_run(&CancelRun, window, cx)
+                        }),
+                    )
+                    .child("Cancel")
+            } else {
                 h_flex()
                     .id("send")
                     .w(dim::SEND_WIDTH)
                     .h(dim::REQUEST_LINE_HEIGHT)
+                    .justify_center()
                     .rounded(corner::MD)
                     .bg(t.send)
                     .hover(|s| s.bg(t.send_hover))
                     .cursor_pointer()
+                    .text_size(font_size::MD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text_on_accent)
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.push_notification(
-                            Notification::info("Sending arrives in a later phase.").title("Send"),
-                            cx,
-                        );
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .text_size(font_size::MD)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Send"),
-                    )
-                    .child(
-                        div()
-                            .h_full()
-                            .px(spacing::SM)
-                            .flex()
-                            .items_center()
-                            .border_l_1()
-                            .border_color(t.send_divider)
-                            .child(Icon::new(IconName::ChevronDown).size(dim::ICON_SM)),
-                    ),
-            )
+                    .tooltip(|window, cx| Tooltip::new(SEND_TOOLTIP).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                    .child("Send")
+            })
     }
 
     fn request_tabs(
@@ -807,6 +1065,9 @@ impl FakemanWindow {
                 .when(!active, |this| this.hover(|s| s.text_color(t.text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_tab = tab;
+                    if let Some(editor) = &this.editor {
+                        editor.update(cx, |editor, cx| editor.show(tab, cx));
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -820,6 +1081,7 @@ impl FakemanWindow {
                 })
         };
         let enabled_fields = draft.fields.iter().filter(|f| f.enabled).count();
+        let enabled_params = draft.query.iter().filter(|f| f.enabled).count();
 
         h_flex()
             .h(dim::BAR_HEIGHT)
@@ -828,6 +1090,7 @@ impl FakemanWindow {
             .gap(spacing::XL)
             .border_b_1()
             .border_color(t.border)
+            .child(tab(RequestTab::Params, "Params", Some(enabled_params)))
             .child(tab(RequestTab::Body, "Body", Some(enabled_fields)))
             .child(tab(
                 RequestTab::Headers,
@@ -835,257 +1098,6 @@ impl FakemanWindow {
                 Some(draft.headers.len()),
             ))
             .child(tab(RequestTab::Run, "Run", None))
-    }
-
-    fn table_row(t: &Tokens, check: AnyElement, key: AnyElement, value: AnyElement) -> Div {
-        h_flex()
-            .h(dim::ROW_HEIGHT)
-            .border_b_1()
-            .border_color(t.border)
-            .text_size(font_size::BASE)
-            .child(
-                div()
-                    .w(dim::CHECK_COLUMN)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(check),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .px(spacing::MD)
-                    .flex()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(key),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .px(spacing::MD)
-                    .flex()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(value),
-            )
-            .child(div().w(dim::TRAILING_COLUMN).h_full())
-    }
-
-    fn table_header(t: &Tokens, value_label: &'static str) -> impl IntoElement {
-        Self::table_row(
-            t,
-            div().into_any_element(),
-            div().child("Key").into_any_element(),
-            div().child(value_label).into_any_element(),
-        )
-        .text_color(t.text_muted)
-        .font_weight(FontWeight::MEDIUM)
-    }
-
-    fn placeholder_row(t: &Tokens, value_label: &'static str) -> impl IntoElement {
-        Self::table_row(
-            t,
-            div().into_any_element(),
-            div().child("Key").into_any_element(),
-            div().child(value_label).into_any_element(),
-        )
-        .text_color(t.text_subtle)
-    }
-
-    fn table(t: &Tokens) -> Div {
-        v_flex()
-            .border_t_1()
-            .border_l_1()
-            .border_r_1()
-            .border_color(t.border)
-    }
-
-    fn body_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let format_radio = |format: BodyFormat, id: &'static str, label: &'static str| {
-            Radio::new(id)
-                .label(label)
-                .checked(draft.body_format == format)
-        };
-
-        let rows = draft.fields.iter().enumerate().map(|(ix, field)| {
-            let text = if field.enabled { t.text } else { t.text_subtle };
-            Self::table_row(
-                t,
-                Checkbox::new(("field-enabled", ix))
-                    .checked(field.enabled)
-                    .into_any_element(),
-                div()
-                    .text_color(text)
-                    .child(field.name.clone())
-                    .into_any_element(),
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .text_color(text)
-                    .child(mapping::generator_display(&field.generator).into_owned())
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(dim::ICON_SM)
-                            .text_color(t.text_subtle),
-                    )
-                    .into_any_element(),
-            )
-        });
-
-        v_flex()
-            .gap(spacing::LG)
-            .child(
-                h_flex()
-                    .gap(spacing::XL)
-                    .items_center()
-                    .text_size(font_size::BASE)
-                    .child(format_radio(
-                        BodyFormat::FormUrlEncoded,
-                        "format-form",
-                        "x-www-form-urlencoded",
-                    ))
-                    .child(format_radio(BodyFormat::Json, "format-raw", "raw"))
-                    .when(draft.body_format == BodyFormat::Json, |this| {
-                        this.child(
-                            h_flex()
-                                .gap(spacing::XS)
-                                .items_center()
-                                .text_color(t.link)
-                                .child("JSON")
-                                .child(Icon::new(IconName::ChevronDown).size(dim::ICON_SM)),
-                        )
-                    }),
-            )
-            .child(
-                Self::table(t)
-                    .child(Self::table_header(t, "Fake data"))
-                    .children(rows)
-                    .child(Self::placeholder_row(t, "Fake data")),
-            )
-    }
-
-    fn headers_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let rows = draft.headers.iter().enumerate().map(|(ix, header)| {
-            Self::table_row(
-                t,
-                Checkbox::new(("header-enabled", ix))
-                    .checked(header.enabled)
-                    .into_any_element(),
-                div().child(header.key.clone()).into_any_element(),
-                div().child(header.value.clone()).into_any_element(),
-            )
-            .text_color(if header.enabled {
-                t.text
-            } else {
-                t.text_subtle
-            })
-        });
-        Self::table(t)
-            .child(Self::table_header(t, "Value"))
-            .children(rows)
-            .child(Self::placeholder_row(t, "Value"))
-    }
-
-    fn run_tab(t: &Tokens, draft: &Endpoint) -> impl IntoElement {
-        let setting = |label: &'static str, value: String| {
-            v_flex()
-                .gap(spacing::XS)
-                .child(
-                    div()
-                        .text_size(font_size::SM)
-                        .text_color(t.text_muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .w(px(200.))
-                        .h(dim::CONTROL_HEIGHT)
-                        .px(spacing::MD)
-                        .flex()
-                        .items_center()
-                        .rounded(corner::SM)
-                        .border_1()
-                        .border_color(t.border_strong)
-                        .text_size(font_size::BASE)
-                        .text_color(t.text)
-                        .child(value),
-                )
-        };
-        v_flex()
-            .gap(spacing::LG)
-            .child(setting("Send count", draft.run.count.to_string()))
-            .child(setting(
-                "Delay between requests (ms)",
-                draft.run.delay_ms.to_string(),
-            ))
-    }
-
-    fn response(&self, t: &Tokens) -> impl IntoElement {
-        let stat = |label: &'static str| {
-            h_flex()
-                .gap(spacing::XS)
-                .child(div().text_color(t.text_subtle).child(label))
-                .child(div().text_color(t.text_muted).child("—"))
-        };
-        v_flex()
-            .size_full()
-            .bg(t.bg_app)
-            .child(
-                h_flex()
-                    .h(dim::BAR_HEIGHT)
-                    .flex_none()
-                    .px(spacing::XL)
-                    .items_center()
-                    .justify_between()
-                    .text_size(font_size::BASE)
-                    .child(
-                        h_flex()
-                            .gap(spacing::XS)
-                            .items_center()
-                            .text_color(t.text)
-                            .child("Response")
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(dim::ICON_SM)
-                                    .text_color(t.text_subtle),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(spacing::LG)
-                            .items_center()
-                            .child(stat("Status"))
-                            .child(stat("Time"))
-                            .child(stat("Size")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(spacing::MD)
-                    .text_color(t.text_subtle)
-                    .child(
-                        Icon::default()
-                            .path("icons/send.svg")
-                            .size(dim::ICON_EMPTY_STATE),
-                    )
-                    .child(
-                        div()
-                            .text_size(font_size::BASE)
-                            .child("Click Send to get a response"),
-                    ),
-            )
     }
 
     fn no_endpoint(t: &Tokens) -> impl IntoElement {
@@ -1128,31 +1140,53 @@ impl FakemanWindow {
                 div()
                     .id("request-editor")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .p(spacing::XL)
-                    .map(|this| match self.request_tab {
-                        RequestTab::Body => {
-                            this.child(Self::body_tab(t, &draft).into_any_element())
-                        }
-                        RequestTab::Headers => {
-                            this.child(Self::headers_tab(t, &draft).into_any_element())
-                        }
-                        RequestTab::Run => this.child(Self::run_tab(t, &draft).into_any_element()),
-                    }),
+                    .children(self.editor.iter().cloned()),
             );
 
         v_flex().size_full().bg(t.bg_app).child(tab_strip).child(
             div().flex_1().min_h_0().child(
                 v_resizable("request-response")
+                    .on_resize(self.remember_size(
+                        |prefs, sizes| {
+                            prefs.response_height = sizes.get(1).copied();
+                        },
+                        cx,
+                    ))
                     .child(resizable_panel().child(editor))
                     .child(
                         resizable_panel()
-                            .size(dim::RESPONSE_HEIGHT)
+                            .size(Prefs::panel_size(
+                                self.prefs.response_height,
+                                dim::RESPONSE_HEIGHT,
+                            ))
                             .size_range(dim::RESPONSE_MIN..px(2000.))
-                            .child(self.response(t)),
+                            .child(self.response.clone()),
                     ),
             ),
         )
+    }
+
+    /// An `on_resize` handler that stores a split size in the preferences;
+    /// they are written when the window closes.
+    fn remember_size(
+        &self,
+        store: fn(&mut Prefs, &[f32]),
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |state, _, cx| {
+            let sizes: Vec<f32> = state
+                .read(cx)
+                .sizes()
+                .iter()
+                .map(|s| f32::from(*s))
+                .collect();
+            this.update(cx, |this, _| store(&mut this.prefs, &sizes))
+                .ok();
+        }
     }
 
     fn status_bar(&self, t: &Tokens) -> impl IntoElement {
@@ -1199,17 +1233,29 @@ impl Render for FakemanWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_new_endpoint))
             .on_action(cx.listener(Self::on_duplicate_endpoint))
+            .on_action(cx.listener(Self::on_send))
+            .on_action(cx.listener(Self::on_cancel_run))
+            .on_action(cx.listener(Self::on_save))
             .size_full()
             .bg(t.bg_app)
             .text_color(t.text)
-            .child(self.header(&t))
+            .child(self.header(&t, cx))
             .child(
                 h_flex().flex_1().min_h_0().child(
                     div().flex_1().min_w_0().h_full().child(
                         h_resizable("sidebar-workbench")
+                            .on_resize(self.remember_size(
+                                |prefs, sizes| {
+                                    prefs.sidebar_width = sizes.first().copied();
+                                },
+                                cx,
+                            ))
                             .child(
                                 resizable_panel()
-                                    .size(dim::SIDEBAR_WIDTH)
+                                    .size(Prefs::panel_size(
+                                        self.prefs.sidebar_width,
+                                        dim::SIDEBAR_WIDTH,
+                                    ))
                                     .size_range(dim::SIDEBAR_MIN..dim::SIDEBAR_MAX)
                                     .fixed()
                                     .child(self.sidebar(&t, cx)),
@@ -1219,6 +1265,13 @@ impl Render for FakemanWindow {
                 ),
             )
             .child(self.status_bar(&t))
+    }
+}
+
+fn tokens_for(theme: ThemeChoice) -> Tokens {
+    match theme {
+        ThemeChoice::Dark => Tokens::postman_dark(),
+        ThemeChoice::Light => Tokens::postman_light(),
     }
 }
 
@@ -1242,42 +1295,59 @@ fn open_store() -> (Store, Option<String>) {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(AllAssets).run(|cx| {
-        gpui_kit::init(cx);
-        Tokens::postman_dark().install(cx);
-        let (new, duplicate) = if cfg!(target_os = "macos") {
-            ("cmd-n", "cmd-d")
-        } else {
-            ("ctrl-n", "ctrl-d")
-        };
-        cx.bind_keys([
-            KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
-            KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
-        ]);
+    gpui_kit::application()
+        .with_assets(FakemanAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            let prefs_path = Prefs::default_path();
+            let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
+            tokens_for(prefs.theme).install(cx);
+            let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
+                ("cmd-n", "cmd-d", "cmd-enter", "cmd-s")
+            } else {
+                ("ctrl-n", "ctrl-d", "ctrl-enter", "ctrl-s")
+            };
+            cx.bind_keys([
+                KeyBinding::new(new, NewEndpoint, Some("Fakeman")),
+                KeyBinding::new(duplicate, DuplicateEndpoint, Some("Fakeman")),
+                KeyBinding::new(send, SendRequest, Some("Fakeman")),
+                KeyBinding::new("escape", CancelRun, Some("Fakeman")),
+                KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
+            ]);
 
-        let (store, mut startup_error) = open_store();
-        let state = match AppState::load(store) {
-            Ok(state) => state,
-            Err(err) => {
-                startup_error = Some(format!("{err:#}"));
-                AppState::load(Store::open_in_memory().expect("an in-memory database always opens"))
+            let (store, mut startup_error) = open_store();
+            let state = match AppState::load(store) {
+                Ok(state) => state,
+                Err(err) => {
+                    startup_error = Some(format!("{err:#}"));
+                    AppState::load(
+                        Store::open_in_memory().expect("an in-memory database always opens"),
+                    )
                     .expect("an empty database always loads")
-            }
-        };
-        let state = cx.new(|_| state);
+                }
+            };
+            let state = cx.new(|_| state);
 
-        let mut options = TitleBar::window_options();
-        if let Some(titlebar) = options.titlebar.as_mut() {
-            titlebar.title = Some("fakeman".into());
-        }
-        options.window_bounds = Some(WindowBounds::centered(size(px(1280.), px(800.)), cx));
-
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            if let Some(message) = startup_error.take() {
-                window.push_notification(Notification::error(message).title("Database"), cx);
+            let mut options = TitleBar::window_options();
+            if let Some(titlebar) = options.titlebar.as_mut() {
+                titlebar.title = Some("fakeman".into());
             }
-            cx.new(|cx| FakemanWindow::new(state.clone(), window, cx))
-        })
-        .expect("failed to open the fakeman window");
-    });
+            let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
+            options.window_bounds = Some(
+                prefs
+                    .window
+                    .and_then(|saved| saved.to_window_bounds(&displays))
+                    .unwrap_or_else(|| WindowBounds::centered(size(px(1280.), px(800.)), cx)),
+            );
+
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                if let Some(message) = startup_error.take() {
+                    window.push_notification(Notification::error(message).title("Database"), cx);
+                }
+                cx.new(|cx| {
+                    FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+                })
+            })
+            .expect("failed to open the fakeman window");
+        });
 }

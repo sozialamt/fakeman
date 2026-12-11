@@ -34,6 +34,64 @@ pub enum EncodeError {
     NotFlat(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueryError {
+    #[error("a query parameter has no name")]
+    EmptyName,
+    #[error("query parameter `{param}`: {source}")]
+    Generator {
+        param: String,
+        #[source]
+        source: GeneratorError,
+    },
+    #[error("query parameter `{0}` must be a string, number, boolean or null")]
+    NotFlat(String),
+}
+
+/// Checks that every enabled query parameter has a name. Repeated names are allowed and
+/// are all sent, as in `tag=a&tag=b`.
+pub fn check_query(params: &[Field]) -> Result<(), QueryError> {
+    if params
+        .iter()
+        .any(|param| param.enabled && param.name.is_empty())
+    {
+        return Err(QueryError::EmptyName);
+    }
+    Ok(())
+}
+
+/// Generates a value for each enabled query parameter, in order, as text.
+pub fn build_query(
+    params: &[Field],
+    ctx: &mut GenContext,
+) -> Result<Vec<(String, String)>, QueryError> {
+    check_query(params)?;
+    params
+        .iter()
+        .filter(|param| param.enabled)
+        .map(|param| {
+            let value =
+                generate(&param.generator, ctx).map_err(|source| QueryError::Generator {
+                    param: param.name.clone(),
+                    source,
+                })?;
+            let text = flat_text(&value).ok_or_else(|| QueryError::NotFlat(param.name.clone()))?;
+            Ok((param.name.clone(), text))
+        })
+        .collect()
+}
+
+/// The text a flat value is sent as in a form or a query string.
+fn flat_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Null => Some(String::new()),
+        Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
 /// Checks the names of the enabled fields without generating anything.
 ///
 /// Names must be non-empty and unique. In JSON, dotted names nest, so every part between dots
@@ -131,15 +189,7 @@ pub fn encode_body(body: &Value, format: BodyFormat) -> Result<String, EncodeErr
             };
             let mut form = form_urlencoded::Serializer::new(String::new());
             for (key, value) in map {
-                let text = match value {
-                    Value::String(text) => text.clone(),
-                    Value::Number(number) => number.to_string(),
-                    Value::Bool(flag) => flag.to_string(),
-                    Value::Null => String::new(),
-                    Value::Array(_) | Value::Object(_) => {
-                        return Err(EncodeError::NotFlat(key.clone()));
-                    }
-                };
+                let text = flat_text(value).ok_or_else(|| EncodeError::NotFlat(key.clone()))?;
                 form.append_pair(key, &text);
             }
             Ok(form.finish())
@@ -182,6 +232,38 @@ mod tests {
             _ => "static.null",
         };
         field(name, key, json!({ "value": value }))
+    }
+
+    #[test]
+    fn query_keeps_order_and_repeated_names() {
+        let mut params = vec![
+            fixed("tag", json!("a")),
+            fixed("page", json!(2)),
+            fixed("tag", json!("b")),
+            fixed("draft", json!(false)),
+        ];
+        params[3].enabled = false;
+        let pairs = build_query(&params, &mut GenContext::seeded(1)).unwrap();
+        assert_eq!(
+            pairs,
+            [("tag", "a"), ("page", "2"), ("tag", "b")].map(|(k, v)| (k.to_owned(), v.to_owned()))
+        );
+    }
+
+    #[test]
+    fn query_rejects_unnamed_and_nested_values() {
+        let mut ctx = GenContext::seeded(1);
+        assert_eq!(
+            build_query(&[fixed("", json!("x"))], &mut ctx),
+            Err(QueryError::EmptyName)
+        );
+        let mut unnamed_but_off = fixed("", json!("x"));
+        unnamed_but_off.enabled = false;
+        assert_eq!(build_query(&[unnamed_but_off], &mut ctx), Ok(vec![]));
+        assert!(matches!(
+            build_query(&[field("ids", "nope.nothing", json!({}))], &mut ctx),
+            Err(QueryError::Generator { .. })
+        ));
     }
 
     fn header(key: &str, value: &str, enabled: bool) -> Header {
