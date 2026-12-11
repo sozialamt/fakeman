@@ -71,7 +71,7 @@ pub struct EndpointSummary {
     pub sort_order: i64,
 }
 
-/// A stored endpoint with its fields and headers in position order.
+/// A stored endpoint with its fields, headers and query parameters in position order.
 ///
 /// These are plain storage records; mapping to the `fakeman-core` domain
 /// types happens in the app.
@@ -91,6 +91,8 @@ pub struct EndpointRecord {
     pub updated_at: String,
     pub fields: Vec<FieldRecord>,
     pub headers: Vec<HeaderRecord>,
+    /// Query parameters, generated like fields.
+    pub query: Vec<FieldRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

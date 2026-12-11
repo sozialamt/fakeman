@@ -2,6 +2,7 @@
 
 mod assets;
 mod editor;
+mod json_view;
 mod mapping;
 mod prefs;
 mod response;
@@ -14,14 +15,14 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use assets::FakemanAssets;
 use editor::{RequestEditor, RequestTab};
-use fakeman_core::Endpoint;
+use fakeman_core::{Endpoint, Method};
 use fakeman_store::{EndpointId, Store};
 use gpui_kit::component::{
-    Icon, IconName, TitleBar, WindowExt as _,
-    button::ButtonVariant,
+    Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
+    button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     notification::Notification,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
     tooltip::Tooltip,
@@ -32,7 +33,7 @@ use gpui_kit::*;
 use prefs::{Prefs, SavedBounds, ThemeChoice};
 use response::ResponsePanel;
 use state::{AppState, StateError};
-use theme::{ActiveTokens as _, Method, Tokens, corner, dim, font_size, spacing};
+use theme::{ActiveTokens as _, Tokens, corner, dim, font_size, method_label, spacing};
 
 const WORKSPACE: &str = "My Workspace";
 
@@ -556,7 +557,7 @@ impl FakemanWindow {
             .text_size(font_size::XS)
             .font_weight(FontWeight::BOLD)
             .text_color(t.method(method))
-            .child(method.label())
+            .child(method_label(method))
     }
 
     fn endpoint_list(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -601,7 +602,10 @@ impl FakemanWindow {
                             this.start_rename(id, window, cx);
                         }
                     }))
-                    .child(Self::method_tag(t, Method::Post))
+                    .child(Self::method_tag(
+                        t,
+                        Method::from_name(&endpoint.method).unwrap_or_default(),
+                    ))
                     .child(label)
                     .context_menu(move |menu, _, _| {
                         let action = |label: &'static str,
@@ -789,13 +793,14 @@ impl FakemanWindow {
                             this.update_state(window, cx, |state| state.close_tab(id));
                         }),
                     )
-                    .child(
+                    .child({
+                        let method = Method::from_name(&endpoint.method).unwrap_or_default();
                         div()
                             .text_size(font_size::XS)
                             .font_weight(FontWeight::BOLD)
-                            .text_color(t.method(Method::Post))
-                            .child(Method::Post.label()),
-                    )
+                            .text_color(t.method(method))
+                            .child(method_label(method))
+                    })
                     .child(div().truncate().child(endpoint.name.clone()))
                     .child(
                         div()
@@ -901,10 +906,71 @@ impl FakemanWindow {
             )
     }
 
+    /// The method button at the start of the request line, with a menu of every method.
+    fn method_picker(
+        &self,
+        t: &Tokens,
+        current: Method,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        // The dropdown wraps the button in a popover element of its own, so `h_full` would
+        // resolve against that wrapper rather than the request line. The button gets the
+        // line's inner height (inside its 1px borders) instead, and a custom size, since the
+        // named sizes set a fixed height of their own.
+        Button::new("method")
+            .ghost()
+            .with_size(Size::Size(px(0.)))
+            .rounded(ButtonRounded::None)
+            .w(dim::METHOD_SELECT_WIDTH)
+            .h(dim::REQUEST_LINE_HEIGHT - px(2.))
+            .accessibility_label("HTTP method")
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(spacing::SM)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(font_size::BASE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.method(current))
+                            .child(current.as_str()),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(dim::ICON_SM)
+                            .text_color(t.text_subtle),
+                    ),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for method in Method::ALL {
+                    let this = this.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(method.as_str())
+                            .checked(method == current)
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.set_method(method, cx)).ok();
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn set_method(&mut self, method: Method, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_method(method);
+            state.schedule_save(cx);
+            cx.notify();
+        });
+    }
+
     fn request_line(&self, t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self
-            .state
-            .read(cx)
+        let state = self.state.read(cx);
+        let method = state.draft().map(|draft| draft.method).unwrap_or_default();
+        let running = state
             .selected()
             .is_some_and(|id| self.response.read(cx).is_running(id));
         h_flex()
@@ -924,23 +990,11 @@ impl FakemanWindow {
                         h_flex()
                             .w(dim::METHOD_SELECT_WIDTH)
                             .h_full()
-                            .px(spacing::LG)
+                            .flex_none()
                             .items_center()
-                            .justify_between()
                             .border_r_1()
                             .border_color(t.border_strong)
-                            .child(
-                                div()
-                                    .text_size(font_size::BASE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.method(Method::Post))
-                                    .child(Method::Post.label()),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(dim::ICON_SM)
-                                    .text_color(t.text_subtle),
-                            ),
+                            .child(self.method_picker(t, method, cx)),
                     )
                     .child(
                         div()
@@ -1027,6 +1081,7 @@ impl FakemanWindow {
                 })
         };
         let enabled_fields = draft.fields.iter().filter(|f| f.enabled).count();
+        let enabled_params = draft.query.iter().filter(|f| f.enabled).count();
 
         h_flex()
             .h(dim::BAR_HEIGHT)
@@ -1035,6 +1090,7 @@ impl FakemanWindow {
             .gap(spacing::XL)
             .border_b_1()
             .border_color(t.border)
+            .child(tab(RequestTab::Params, "Params", Some(enabled_params)))
             .child(tab(RequestTab::Body, "Body", Some(enabled_fields)))
             .child(tab(
                 RequestTab::Headers,

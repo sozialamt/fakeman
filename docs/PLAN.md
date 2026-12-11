@@ -20,7 +20,7 @@ This document describes the target architecture and the phases to build it in. E
 
 **Out of scope for v1** (candidates for later phases)
 
-- Methods other than POST. The data model stores the method anyway, so adding a dropdown later stays cheap.
+- Methods other than POST. The data model stores the method anyway, so adding a dropdown later stays cheap. (Added after v1: see "Methods and query parameters" below.)
 - Multipart forms and file uploads. These are permanently out of scope, not just deferred.
 - Arrays in generated bodies.
 - Concurrent sending. Requests are always sent one at a time, which is what makes the delay meaningful.
@@ -75,11 +75,12 @@ flowchart LR
 struct Endpoint {
     id: EndpointId,
     name: String,
-    method: Method,            // POST only in v1
+    method: Method,            // GET | POST | PUT | PATCH | DELETE (POST only in v1)
     url: String,
     body_format: BodyFormat,   // Json | FormUrlEncoded
     headers: Vec<Header>,
     fields: Vec<Field>,
+    query: Vec<Field>,         // generated query parameters (after v1)
     run: RunSettings,
 }
 
@@ -319,12 +320,20 @@ Each phase lists its deliverable and how it is verified.
 
 ### Later (post-v1 backlog)
 
-- Other HTTP methods and query parameters.
+- ~~Other HTTP methods and query parameters.~~ Done: see below.
 - Custom templates (`"{{person.firstName}}-{{number.int}}"`).
 - "Stop on first error" for batches.
 - Request history persisted in SQLite.
 - Environments and variables (`{{baseUrl}}`), per-field locale (the locale is per endpoint today).
 - Folders/collections in the sidebar.
+
+### Methods and query parameters (after v1)
+
+- `Method` is `GET | POST | PUT | PATCH | DELETE`, stored as its upper-case name. A stored name this build does not know loads as POST. `Method::sends_body(fields)` decides whether a request carries the generated body: GET never does, DELETE only when at least one field is enabled, the others always. Without a body, no `Content-Type` is sent, a user `Content-Type` header included, and the body fields are not checked before a run.
+- `Endpoint.query` holds query parameters as `Field`s, generated like body fields. `build_query` returns the enabled ones in order as text pairs; names must be non-empty but may repeat (`tag=a&tag=b`), and a value must be flat, as in a form. The runner appends them to any query already in the URL, freshly generated for each request.
+- `Payload` now records the `method` and the full `url` sent, and `body` is an `Option<SentBody { value, encoded }>`. The response panel's "Sent request" tab shows the request line above the body.
+- The store keeps query parameters in a `query_params` table shaped like `fields` (migration `0003_query_params.sql`).
+- UI: the method badge in the URL bar is a dropdown. A **Params** tab before Body reuses the field table. The Body tab notes when the method sends no body. Sidebar and tab tags show each endpoint's method in its colour.
 
 ## 5. Risks
 
@@ -342,6 +351,6 @@ These were open questions in the first draft and have been decided:
 1. **Body format**: JSON and form-urlencoded. Multipart forms and file uploads will not be built.
 2. **Nesting**: dotted names produce nested objects in JSON bodies. There are no arrays.
 3. **Saving**: autosave.
-4. **Methods**: POST only.
+4. **Methods**: POST only in v1. GET, PUT, PATCH and DELETE were added afterwards.
 5. **Batches**: requests are sent one at a time; there is no concurrency setting.
 6. **Platforms**: Windows. macOS is opt-in: the code stays cross-platform, and its CI job runs only when enabled (see README, "CI").

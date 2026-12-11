@@ -7,6 +7,7 @@
 //! 4/6 px radii) are adapted from Bruno's theme files
 //! (https://github.com/usebruno/bruno, packages/bruno-app/src/themes, MIT).
 
+use fakeman_core::Method;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::{App, Global, Hsla, rgb};
 
@@ -76,28 +77,11 @@ pub mod dim {
     pub const LOG_NUMBER: Pixels = px(60.);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "v1 sends POST only; the other method colours are kept with the palette"
-)]
-pub enum Method {
-    Get,
-    Post,
-    Put,
-    Patch,
-    Delete,
-}
-
-impl Method {
-    pub fn label(self) -> &'static str {
-        match self {
-            Method::Get => "GET",
-            Method::Post => "POST",
-            Method::Put => "PUT",
-            Method::Patch => "PATCH",
-            Method::Delete => "DEL",
-        }
+/// The method name as shown in the narrow sidebar and tab tags, where DELETE is DEL.
+pub fn method_label(method: Method) -> &'static str {
+    match method {
+        Method::Delete => "DEL",
+        method => method.as_str(),
     }
 }
 
@@ -121,6 +105,10 @@ pub struct Tokens {
     pub send_hover: Hsla,
     pub success: Hsla,
     pub error: Hsla,
+    pub json_key: Hsla,
+    pub json_string: Hsla,
+    pub json_number: Hsla,
+    pub json_literal: Hsla,
     pub method_get: Hsla,
     pub method_post: Hsla,
     pub method_put: Hsla,
@@ -155,6 +143,10 @@ impl Tokens {
             send_hover: hex(0x0265d2),
             success: hex(0x6bdd9a),
             error: hex(0xf79a8e),
+            json_key: hex(0x9cdcfe),
+            json_string: hex(0xce9178),
+            json_number: hex(0xb5cea8),
+            json_literal: hex(0x569cd6),
             method_get: hex(0x6bdd9a),
             method_post: hex(0xffe47e),
             method_put: hex(0x74aef6),
@@ -183,6 +175,10 @@ impl Tokens {
             send_hover: hex(0x0265d2),
             success: hex(0x007f31),
             error: hex(0xc0392b),
+            json_key: hex(0x0451a5),
+            json_string: hex(0xa31515),
+            json_number: hex(0x098658),
+            json_literal: hex(0x0000ff),
             method_get: hex(0x007f31),
             method_post: hex(0xad7a03),
             method_put: hex(0x0053b8),
