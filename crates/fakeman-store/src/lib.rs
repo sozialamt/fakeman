@@ -14,7 +14,11 @@ pub use records::{
     UnknownBodyFormat,
 };
 
-const MIGRATION_STEPS: &[M<'static>] = &[M::up(include_str!("../migrations/0001_initial.sql"))];
+const MIGRATION_STEPS: &[M<'static>] = &[
+    M::up(include_str!("../migrations/0001_initial.sql")),
+    M::up(include_str!("../migrations/0002_locale.sql")),
+    M::up(include_str!("../migrations/0003_query_params.sql")),
+];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_STEPS);
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -147,7 +151,7 @@ impl Store {
         self.get_endpoint(self.conn.last_insert_rowid())
     }
 
-    /// Writes the endpoint row and replaces its fields and headers in one
+    /// Writes the endpoint row and replaces its fields, headers and query parameters in one
     /// transaction. `sort_order` and `created_at` are left unchanged.
     pub fn save(&mut self, endpoint: &EndpointRecord) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -157,7 +161,7 @@ impl Store {
         let updated = tx.execute(
             &format!(
                 "UPDATE endpoints SET name = ?2, method = ?3, url = ?4, body_format = ?5,
-                 run_count = ?6, delay_ms = ?7, updated_at = {NOW} WHERE id = ?1"
+                 run_count = ?6, delay_ms = ?7, locale = ?8, updated_at = {NOW} WHERE id = ?1"
             ),
             params![
                 endpoint.id,
@@ -166,7 +170,8 @@ impl Store {
                 endpoint.url,
                 endpoint.body_format,
                 run_count,
-                delay_ms
+                delay_ms,
+                endpoint.locale
             ],
         )?;
         if updated == 0 {
@@ -174,7 +179,11 @@ impl Store {
         }
         tx.execute("DELETE FROM fields WHERE endpoint_id = ?1", [endpoint.id])?;
         tx.execute("DELETE FROM headers WHERE endpoint_id = ?1", [endpoint.id])?;
-        insert_children(&tx, endpoint.id, &endpoint.fields, &endpoint.headers)?;
+        tx.execute(
+            "DELETE FROM query_params WHERE endpoint_id = ?1",
+            [endpoint.id],
+        )?;
+        insert_children(&tx, endpoint.id, endpoint)?;
         Ok(tx.commit()?)
     }
 
@@ -200,19 +209,19 @@ impl Store {
         tx.execute(
             &format!(
                 "INSERT INTO endpoints
-                   (name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at)
-                 SELECT name || ' copy', method, url, body_format, run_count, delay_ms, sort_order + 1, {NOW}, {NOW}
+                   (name, method, url, body_format, run_count, delay_ms, locale, sort_order, created_at, updated_at)
+                 SELECT name || ' copy', method, url, body_format, run_count, delay_ms, locale, sort_order + 1, {NOW}, {NOW}
                  FROM endpoints WHERE id = ?1"
             ),
             [id],
         )?;
         let copy_id = tx.last_insert_rowid();
-        insert_children(&tx, copy_id, &source.fields, &source.headers)?;
+        insert_children(&tx, copy_id, &source)?;
         tx.commit()?;
         self.get_endpoint(copy_id)
     }
 
-    /// Deletes an endpoint; its fields and headers go with it.
+    /// Deletes an endpoint; its fields, headers and query parameters go with it.
     pub fn delete(&mut self, id: EndpointId) -> Result<()> {
         if self
             .conn
@@ -250,7 +259,7 @@ impl Store {
 fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
     let row = conn
         .query_row(
-            "SELECT id, name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at
+            "SELECT id, name, method, url, body_format, run_count, delay_ms, sort_order, created_at, updated_at, locale
              FROM endpoints WHERE id = ?1",
             [id],
             |r| {
@@ -263,11 +272,13 @@ fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
                         body_format: r.get(4)?,
                         run_count: r.get(5)?,
                         delay_ms: 0,
+                        locale: r.get(10)?,
                         sort_order: r.get(7)?,
                         created_at: r.get(8)?,
                         updated_at: r.get(9)?,
                         fields: Vec::new(),
                         headers: Vec::new(),
+                        query: Vec::new(),
                     },
                     r.get::<_, i64>(6)?,
                 ))
@@ -277,22 +288,8 @@ fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
     let (mut endpoint, delay_ms) = row.ok_or(Error::NotFound(id))?;
     endpoint.delay_ms = u64::try_from(delay_ms).map_err(|_| Error::OutOfRange("delay_ms"))?;
 
-    let mut stmt = conn.prepare(
-        "SELECT name, generator_key, params_json, enabled FROM fields
-         WHERE endpoint_id = ?1 ORDER BY position, id",
-    )?;
-    let fields = stmt.query_map([id], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?))
-    })?;
-    for field in fields {
-        let (name, generator_key, params, enabled) = field?;
-        endpoint.fields.push(FieldRecord {
-            name,
-            generator_key,
-            params: serde_json::from_str(&params)?,
-            enabled,
-        });
-    }
+    endpoint.fields = load_fields(conn, "fields", id)?;
+    endpoint.query = load_fields(conn, "query_params", id)?;
 
     let mut stmt = conn.prepare(
         "SELECT key, value, enabled FROM headers WHERE endpoint_id = ?1 ORDER BY position, id",
@@ -309,16 +306,58 @@ fn load(conn: &Connection, id: EndpointId) -> Result<EndpointRecord> {
     Ok(endpoint)
 }
 
-fn insert_children(
+/// Loads the generated fields of `table` (`fields` or `query_params`) in position order.
+fn load_fields(conn: &Connection, table: &str, id: EndpointId) -> Result<Vec<FieldRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT name, generator_key, params_json, enabled FROM {table}
+         WHERE endpoint_id = ?1 ORDER BY position, id"
+    ))?;
+    let rows = stmt.query_map([id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?))
+    })?;
+    let mut fields = Vec::new();
+    for row in rows {
+        let (name, generator_key, params, enabled) = row?;
+        fields.push(FieldRecord {
+            name,
+            generator_key,
+            params: serde_json::from_str(&params)?,
+            enabled,
+        });
+    }
+    Ok(fields)
+}
+
+/// Inserts the fields, headers and query parameters of `endpoint` under endpoint `id`.
+fn insert_children(tx: &Transaction<'_>, id: EndpointId, endpoint: &EndpointRecord) -> Result<()> {
+    insert_fields(tx, "fields", id, &endpoint.fields)?;
+    insert_fields(tx, "query_params", id, &endpoint.query)?;
+    let mut stmt = tx.prepare(
+        "INSERT INTO headers (endpoint_id, position, key, value, enabled)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for (position, header) in (0_i64..).zip(&endpoint.headers) {
+        stmt.execute(params![
+            id,
+            position,
+            header.key,
+            header.value,
+            header.enabled
+        ])?;
+    }
+    Ok(())
+}
+
+fn insert_fields(
     tx: &Transaction<'_>,
+    table: &str,
     id: EndpointId,
     fields: &[FieldRecord],
-    headers: &[HeaderRecord],
 ) -> Result<()> {
-    let mut stmt = tx.prepare(
-        "INSERT INTO fields (endpoint_id, position, name, generator_key, params_json, enabled)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-    )?;
+    let mut stmt = tx.prepare(&format!(
+        "INSERT INTO {table} (endpoint_id, position, name, generator_key, params_json, enabled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+    ))?;
     for (position, field) in (0_i64..).zip(fields) {
         stmt.execute(params![
             id,
@@ -327,19 +366,6 @@ fn insert_children(
             field.generator_key,
             serde_json::to_string(&field.params)?,
             field.enabled
-        ])?;
-    }
-    let mut stmt = tx.prepare(
-        "INSERT INTO headers (endpoint_id, position, key, value, enabled)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
-    for (position, header) in (0_i64..).zip(headers) {
-        stmt.execute(params![
-            id,
-            position,
-            header.key,
-            header.value,
-            header.enabled
         ])?;
     }
     Ok(())

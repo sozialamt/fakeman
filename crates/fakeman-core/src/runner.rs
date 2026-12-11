@@ -16,9 +16,13 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 pub use tokio_util::sync::CancellationToken;
 
-use crate::body::{BodyError, build_body, check_names, content_type, encode_body};
+use crate::body::{
+    BodyError, QueryError, build_body, build_query, check_names, check_query, content_type,
+    encode_body,
+};
 use crate::generators::validate;
-use crate::model::{BodyFormat, Endpoint, Field, Header, RunSettings};
+use crate::locale::Locale;
+use crate::model::{BodyFormat, Endpoint, Field, Header, Method, RunSettings};
 use crate::rng::GenContext;
 
 /// The receiving end of a run: every event of one run, then the channel closes.
@@ -27,21 +31,34 @@ pub type RunEvents = UnboundedReceiver<RunEvent>;
 /// A snapshot of an endpoint taken when Send is pressed, so edits during a run do not affect it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRequest {
+    pub method: Method,
     pub url: String,
     pub body_format: BodyFormat,
     pub headers: Vec<Header>,
     pub fields: Vec<Field>,
+    pub query: Vec<Field>,
     pub run: RunSettings,
+    pub locale: Locale,
+}
+
+impl RunRequest {
+    /// Whether the requests carry a generated body; see [`Method::sends_body`].
+    pub fn sends_body(&self) -> bool {
+        self.method.sends_body(&self.fields)
+    }
 }
 
 impl From<&Endpoint> for RunRequest {
     fn from(endpoint: &Endpoint) -> Self {
         Self {
+            method: endpoint.method,
             url: endpoint.url.clone(),
             body_format: endpoint.body_format,
             headers: endpoint.headers.clone(),
             fields: endpoint.fields.clone(),
+            query: endpoint.query.clone(),
             run: endpoint.run,
+            locale: endpoint.locale,
         }
     }
 }
@@ -71,8 +88,8 @@ pub enum RunEvent {
     Started {
         total: u32,
     },
-    /// One request is done. `index` counts from 1. `payload` is `None` only when the body
-    /// could not be generated, in which case `outcome` holds that error.
+    /// One request is done. `index` counts from 1. `payload` is `None` only when the body or
+    /// query could not be generated, in which case `outcome` holds that error.
     RequestFinished {
         index: u32,
         payload: Option<Payload>,
@@ -85,10 +102,18 @@ pub enum RunEvent {
     Cancelled,
 }
 
-/// The body sent by one request: the generated value and its exact encoded text.
+/// What one request sent: its method, the full URL with the query, and the body if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Payload {
-    pub body: Value,
+    pub method: Method,
+    pub url: String,
+    pub body: Option<SentBody>,
+}
+
+/// A generated body and its exact encoded text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentBody {
+    pub value: Value,
     pub encoded: String,
 }
 
@@ -122,6 +147,13 @@ impl Response {
         (200..300).contains(&self.status)
     }
 
+    /// The standard reason phrase for the status, such as `Created` for 201.
+    pub fn reason(&self) -> Option<&'static str> {
+        reqwest::StatusCode::from_u16(self.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+    }
+
     /// The kept body as text, with invalid UTF-8 replaced.
     pub fn text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.body)
@@ -138,7 +170,7 @@ pub struct RequestError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The body could not be generated or encoded.
+    /// The body or query could not be generated or encoded.
     Body,
     /// The connection could not be established (refused, DNS, TLS handshake, ...).
     Connect,
@@ -179,6 +211,8 @@ pub enum RunError {
     UnsupportedScheme(String),
     #[error(transparent)]
     Body(#[from] BodyError),
+    #[error(transparent)]
+    Query(#[from] QueryError),
     #[error("header `{0}` is not a valid header name")]
     InvalidHeaderName(String),
     #[error("header `{0}` has a value that cannot be sent")]
@@ -222,8 +256,10 @@ impl Runner {
 
     /// Checks the request, then sends it `run.count` times in the background.
     ///
-    /// Each send generates a fresh body from one [`GenContext`] per run. Enabled headers are
-    /// applied, with `Content-Type` chosen by [`content_type`]. Requests wait
+    /// Each send generates a fresh body and query from one [`GenContext`] per run. The body
+    /// is left out when the method does not send one ([`Method::sends_body`]). Enabled
+    /// headers are applied, with `Content-Type` chosen by [`content_type`] when there is a
+    /// body. Requests wait
     /// `run.delay_ms` between each other, never after the last. Failed and non-2xx requests
     /// are recorded and the run goes on. Cancelling `cancel` stops the run during a delay
     /// and aborts a request in flight.
@@ -233,14 +269,25 @@ impl Runner {
         cancel: CancellationToken,
     ) -> Result<RunEvents, RunError> {
         let url = parse_url(&request.url)?;
-        check_names(&request.fields, request.body_format)?;
-        for field in request.fields.iter().filter(|field| field.enabled) {
-            validate(&field.generator).map_err(|source| BodyError::Generator {
-                field: field.name.clone(),
+        let sends_body = request.sends_body();
+        if sends_body {
+            check_names(&request.fields, request.body_format)?;
+            for field in request.fields.iter().filter(|field| field.enabled) {
+                validate(&field.generator).map_err(|source| BodyError::Generator {
+                    field: field.name.clone(),
+                    source,
+                })?;
+            }
+        }
+        check_query(&request.query)?;
+        for param in request.query.iter().filter(|param| param.enabled) {
+            validate(&param.generator).map_err(|source| QueryError::Generator {
+                param: param.name.clone(),
                 source,
             })?;
         }
-        let headers = header_map(&request.headers, request.body_format)?;
+        let body_format = sends_body.then_some(request.body_format);
+        let headers = header_map(&request.headers, body_format)?;
         let (events, receiver) = unbounded_channel();
         let job = Job {
             client: self.client.clone(),
@@ -265,7 +312,9 @@ fn parse_url(text: &str) -> Result<Url, RunError> {
     }
 }
 
-fn header_map(headers: &[Header], format: BodyFormat) -> Result<HeaderMap, RunError> {
+/// The enabled headers, plus a `Content-Type` when there is a body in `format`. A
+/// user-set `Content-Type` is dropped when there is no body.
+fn header_map(headers: &[Header], format: Option<BodyFormat>) -> Result<HeaderMap, RunError> {
     let mut map = HeaderMap::new();
     for header in headers.iter().filter(|header| header.enabled) {
         let key = header.key.trim();
@@ -278,9 +327,11 @@ fn header_map(headers: &[Header], format: BodyFormat) -> Result<HeaderMap, RunEr
             .map_err(|_| RunError::InvalidHeaderValue(key.into()))?;
         map.append(name, value);
     }
-    let value = HeaderValue::from_str(content_type(headers, format))
-        .map_err(|_| RunError::InvalidHeaderValue("Content-Type".into()))?;
-    map.insert(CONTENT_TYPE, value);
+    if let Some(format) = format {
+        let value = HeaderValue::from_str(content_type(headers, format))
+            .map_err(|_| RunError::InvalidHeaderValue("Content-Type".into()))?;
+        map.insert(CONTENT_TYPE, value);
+    }
     Ok(map)
 }
 
@@ -297,7 +348,7 @@ impl Job {
         let total = self.request.run.count;
         let delay = Duration::from_millis(self.request.run.delay_ms);
         let started = Instant::now();
-        let mut ctx = GenContext::new();
+        let mut ctx = GenContext::new().with_locale(self.request.locale);
         let (mut succeeded, mut latency) = (0, Duration::ZERO);
         let _ = events.send(RunEvent::Started { total });
         for index in 1..=total {
@@ -312,17 +363,17 @@ impl Job {
                 let _ = events.send(RunEvent::Cancelled);
                 return;
             }
-            let payload = self.payload(&mut ctx);
+            let prepared = self.prepare(&mut ctx);
             let sent = Instant::now();
-            let result = match &payload {
+            let result = match &prepared {
                 Err(error) => Err(error.clone()),
-                Ok(payload) => tokio::select! {
+                Ok((url, payload)) => tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
                         let _ = events.send(RunEvent::Cancelled);
                         return;
                     }
-                    result = self.send(payload) => result,
+                    result = self.send(url.clone(), payload) => result,
                 },
             };
             let outcome = Outcome {
@@ -333,7 +384,7 @@ impl Job {
             succeeded += u32::from(outcome.is_success());
             let _ = events.send(RunEvent::RequestFinished {
                 index,
-                payload: payload.ok(),
+                payload: prepared.ok().map(|(_, payload)| payload),
                 outcome,
             });
         }
@@ -347,26 +398,43 @@ impl Job {
         let _ = events.send(RunEvent::Finished { summary });
     }
 
-    fn payload(&self, ctx: &mut GenContext) -> Result<Payload, RequestError> {
+    /// Generates the body and query for one request, returning the URL to send to.
+    fn prepare(&self, ctx: &mut GenContext) -> Result<(Url, Payload), RequestError> {
         let format = self.request.body_format;
         let body_error = |error: &dyn std::error::Error| RequestError {
             kind: ErrorKind::Body,
             message: error.to_string(),
         };
-        let body = build_body(&self.request.fields, format, ctx).map_err(|e| body_error(&e))?;
-        let encoded = encode_body(&body, format).map_err(|e| body_error(&e))?;
-        Ok(Payload { body, encoded })
+        let body = if self.request.sends_body() {
+            let value =
+                build_body(&self.request.fields, format, ctx).map_err(|e| body_error(&e))?;
+            let encoded = encode_body(&value, format).map_err(|e| body_error(&e))?;
+            Some(SentBody { value, encoded })
+        } else {
+            None
+        };
+        let pairs = build_query(&self.request.query, ctx).map_err(|e| body_error(&e))?;
+        let mut url = self.url.clone();
+        if !pairs.is_empty() {
+            url.query_pairs_mut().extend_pairs(&pairs);
+        }
+        let payload = Payload {
+            method: self.request.method,
+            url: url.to_string(),
+            body,
+        };
+        Ok((url, payload))
     }
 
-    async fn send(&self, payload: &Payload) -> Result<Response, RequestError> {
-        let mut response = self
+    async fn send(&self, url: Url, payload: &Payload) -> Result<Response, RequestError> {
+        let mut request = self
             .client
-            .post(self.url.clone())
-            .headers(self.headers.clone())
-            .body(payload.encoded.clone())
-            .send()
-            .await
-            .map_err(request_error)?;
+            .request(http_method(self.request.method), url)
+            .headers(self.headers.clone());
+        if let Some(body) = &payload.body {
+            request = request.body(body.encoded.clone());
+        }
+        let mut response = request.send().await.map_err(request_error)?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -390,6 +458,16 @@ impl Job {
             body,
             size,
         })
+    }
+}
+
+fn http_method(method: Method) -> reqwest::Method {
+    match method {
+        Method::Get => reqwest::Method::GET,
+        Method::Post => reqwest::Method::POST,
+        Method::Put => reqwest::Method::PUT,
+        Method::Patch => reqwest::Method::PATCH,
+        Method::Delete => reqwest::Method::DELETE,
     }
 }
 

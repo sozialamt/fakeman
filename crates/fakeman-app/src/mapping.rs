@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use fakeman_core::{
-    BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header, Method, RunSettings,
+    BodyFormat, Endpoint, EndpointId, Field, GeneratorRef, Header, Locale, Method, RunSettings,
 };
 use fakeman_store::{BodyFormat as StoredFormat, EndpointRecord, FieldRecord, HeaderRecord};
 
@@ -15,7 +15,8 @@ pub fn endpoint_from_record(record: EndpointRecord) -> Endpoint {
     Endpoint {
         id: EndpointId(record.id),
         name: record.name,
-        method: Method::Post,
+        // A method from a newer version of fakeman falls back to POST.
+        method: Method::from_name(&record.method).unwrap_or_default(),
         url: record.url,
         body_format: match record.body_format {
             StoredFormat::Json => BodyFormat::Json,
@@ -30,19 +31,31 @@ pub fn endpoint_from_record(record: EndpointRecord) -> Endpoint {
                 enabled: h.enabled,
             })
             .collect(),
-        fields: record
-            .fields
-            .into_iter()
-            .map(|f| Field {
-                name: f.name,
-                generator: GeneratorRef::with_params(f.generator_key, f.params),
-                enabled: f.enabled,
-            })
-            .collect(),
+        fields: record.fields.into_iter().map(field_from_record).collect(),
+        query: record.query.into_iter().map(field_from_record).collect(),
         run: RunSettings {
             count: record.run_count,
             delay_ms: record.delay_ms,
         },
+        // A code from a newer version of fakeman falls back to English.
+        locale: Locale::from_code(&record.locale).unwrap_or_default(),
+    }
+}
+
+fn field_from_record(field: FieldRecord) -> Field {
+    Field {
+        name: field.name,
+        generator: GeneratorRef::with_params(field.generator_key, field.params),
+        enabled: field.enabled,
+    }
+}
+
+fn record_from_field(field: &Field) -> FieldRecord {
+    FieldRecord {
+        name: field.name.clone(),
+        generator_key: field.generator.key.clone(),
+        params: field.generator.params.clone(),
+        enabled: field.enabled,
     }
 }
 
@@ -60,19 +73,12 @@ pub fn record_from_endpoint(endpoint: &Endpoint) -> EndpointRecord {
         },
         run_count: endpoint.run.count,
         delay_ms: endpoint.run.delay_ms,
+        locale: endpoint.locale.code().to_owned(),
         sort_order: 0,
         created_at: String::new(),
         updated_at: String::new(),
-        fields: endpoint
-            .fields
-            .iter()
-            .map(|f| FieldRecord {
-                name: f.name.clone(),
-                generator_key: f.generator.key.clone(),
-                params: f.generator.params.clone(),
-                enabled: f.enabled,
-            })
-            .collect(),
+        fields: endpoint.fields.iter().map(record_from_field).collect(),
+        query: endpoint.query.iter().map(record_from_field).collect(),
         headers: endpoint
             .headers
             .iter()
@@ -103,11 +109,12 @@ mod tests {
         EndpointRecord {
             id: 7,
             name: "Create user".into(),
-            method: "POST".into(),
+            method: "PATCH".into(),
             url: "https://api.example.com/users".into(),
             body_format: StoredFormat::Form,
             run_count: 3,
             delay_ms: 250,
+            locale: "ja_JP".into(),
             sort_order: 0,
             created_at: String::new(),
             updated_at: String::new(),
@@ -130,6 +137,12 @@ mod tests {
                 value: "Bearer x".into(),
                 enabled: true,
             }],
+            query: vec![FieldRecord {
+                name: "page".into(),
+                generator_key: "number.int".into(),
+                params: json!({}),
+                enabled: true,
+            }],
         }
     }
 
@@ -137,7 +150,8 @@ mod tests {
     fn record_maps_to_endpoint() {
         let endpoint = endpoint_from_record(record());
         assert_eq!(endpoint.id, EndpointId(7));
-        assert_eq!(endpoint.method, Method::Post);
+        assert_eq!(endpoint.method, Method::Patch);
+        assert_eq!(endpoint.query[0].name, "page");
         assert_eq!(endpoint.body_format, BodyFormat::FormUrlEncoded);
         assert_eq!(
             endpoint.run,
@@ -153,6 +167,26 @@ mod tests {
         );
         assert!(!endpoint.fields[0].enabled);
         assert_eq!(endpoint.headers[0].value, "Bearer x");
+        assert_eq!(endpoint.locale, Locale::JaJp);
+        assert_eq!(record_from_endpoint(&endpoint).locale, "ja_JP");
+    }
+
+    #[test]
+    fn an_unknown_locale_falls_back_to_english() {
+        let endpoint = endpoint_from_record(EndpointRecord {
+            locale: "xx_XX".into(),
+            ..record()
+        });
+        assert_eq!(endpoint.locale, Locale::En);
+    }
+
+    #[test]
+    fn an_unknown_method_falls_back_to_post() {
+        let endpoint = endpoint_from_record(EndpointRecord {
+            method: "TRACE".into(),
+            ..record()
+        });
+        assert_eq!(endpoint.method, Method::Post);
     }
 
     #[test]
