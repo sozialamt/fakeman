@@ -5,6 +5,7 @@
 //! renamed, only deprecated.
 
 mod catalog;
+pub mod template;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Number, Value};
@@ -89,6 +90,10 @@ pub enum ParamKind {
     String {
         default: &'static str,
     },
+    /// Text with `{{generator.key}}` placeholders; see [`template`].
+    Template {
+        default: &'static str,
+    },
     /// An RFC 3339 / ISO-8601 timestamp such as `2024-01-31T12:00:00Z`.
     DateTime {
         default: &'static str,
@@ -102,7 +107,9 @@ impl ParamKind {
             ParamKind::Int { default, .. } => Value::from(default),
             ParamKind::Number { default } => number_value(default),
             ParamKind::Bool { default } => Value::Bool(default),
-            ParamKind::String { default } | ParamKind::DateTime { default } => Value::from(default),
+            ParamKind::String { default }
+            | ParamKind::Template { default }
+            | ParamKind::DateTime { default } => Value::from(default),
         }
     }
 
@@ -117,8 +124,8 @@ impl ParamKind {
             ParamKind::Number { .. } => Err("must be a number".into()),
             ParamKind::Bool { .. } if value.is_boolean() => Ok(()),
             ParamKind::Bool { .. } => Err("must be true or false".into()),
-            ParamKind::String { .. } if value.is_string() => Ok(()),
-            ParamKind::String { .. } => Err("must be text".into()),
+            ParamKind::String { .. } | ParamKind::Template { .. } if value.is_string() => Ok(()),
+            ParamKind::String { .. } | ParamKind::Template { .. } => Err("must be text".into()),
             ParamKind::DateTime { .. } => match value.as_str().map(parse_datetime) {
                 Some(Some(_)) => Ok(()),
                 _ => Err("must be an ISO-8601 date-time such as 2024-01-31T12:00:00Z".into()),

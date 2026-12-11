@@ -2,10 +2,12 @@
 
 mod assets;
 mod editor;
+mod import;
 mod json_view;
 mod mapping;
 mod prefs;
 mod response;
+mod startup;
 mod state;
 mod theme;
 mod transfer;
@@ -15,10 +17,11 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use assets::FakemanAssets;
 use editor::{RequestEditor, RequestTab};
-use fakeman_core::{Endpoint, Method};
-use fakeman_store::{EndpointId, Store};
+use fakeman_core::{Endpoint, EndpointId as CoreEndpointId, Method};
+use fakeman_store::EndpointId;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, Size, TitleBar, WindowExt as _,
+    alert::Alert,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
@@ -30,6 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use import::ImportForm;
 use prefs::{Prefs, SavedBounds, ThemeChoice};
 use response::ResponsePanel;
 use state::{AppState, StateError};
@@ -79,6 +83,8 @@ struct FakemanWindow {
     sidebar_view: SidebarView,
     prefs: Prefs,
     prefs_path: Option<PathBuf>,
+    /// Why the database could not be opened, shown as a banner until dismissed.
+    startup_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,6 +93,7 @@ impl FakemanWindow {
         state: Entity<AppState>,
         prefs: Prefs,
         prefs_path: Option<PathBuf>,
+        startup_error: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -143,6 +150,7 @@ impl FakemanWindow {
             sidebar_view: SidebarView::Collections,
             prefs,
             prefs_path,
+            startup_error: startup_error.map(SharedString::from),
             _subscriptions: subscriptions,
         };
         this.sync_editor(window, cx);
@@ -252,8 +260,67 @@ impl FakemanWindow {
         window.push_notification(notification.title("fakeman"), cx);
     }
 
+    fn import_menu(t: &Tokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        Button::new("import")
+            .ghost()
+            .small()
+            .child(Self::small_button(t, "Import"))
+            .dropdown_menu(move |menu, _, _| {
+                let file = this.clone();
+                let curl = this.clone();
+                menu.item(
+                    PopupMenuItem::new("From file (JSON)").on_click(move |_, window, cx| {
+                        file.update(cx, |this, cx| this.import_json(window, cx))
+                            .ok();
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("From cURL").on_click(move |_, window, cx| {
+                        curl.update(cx, |this, cx| this.import_curl(window, cx))
+                            .ok();
+                    }),
+                )
+            })
+    }
+
+    fn import_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| ImportForm::new(window, cx));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (form, this) = (form.clone(), this.clone());
+            alert
+                .confirm()
+                .title("Import from cURL")
+                .width(dim::IMPORT_DIALOG_WIDTH)
+                .child(form.clone())
+                .ok_text("Import")
+                .on_ok(move |_, window, cx| {
+                    let Some(request) = form.update(cx, |form, cx| form.parse(cx)) else {
+                        return false;
+                    };
+                    let notes = request.notes.join("\n");
+                    let name = request.suggested_name();
+                    let endpoint = request.into_endpoint(CoreEndpointId(0), name);
+                    this.update(cx, |this, cx| {
+                        let saved = this
+                            .update_state(window, cx, |state| state.import(vec![endpoint]))
+                            .is_some();
+                        if saved && !notes.is_empty() {
+                            window.push_notification(
+                                Notification::warning(notes).title("Imported with changes"),
+                                cx,
+                            );
+                        }
+                        saved
+                    })
+                    .unwrap_or(false)
+                })
+        });
+    }
+
     /// Asks for a JSON file and adds its endpoints to the list.
-    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn import_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -685,9 +752,7 @@ impl FakemanWindow {
                             .child(Self::small_button(t, "New").on_click(
                                 cx.listener(|this, _, window, cx| this.create(window, cx)),
                             ))
-                            .child(Self::small_button(t, "Import").on_click(
-                                cx.listener(|this, _, window, cx| this.import(window, cx)),
-                            ))
+                            .child(Self::import_menu(t, cx))
                             .child(Self::small_button(t, "Export").on_click(
                                 cx.listener(|this, _, window, cx| this.export(window, cx)),
                             )),
@@ -1189,6 +1254,20 @@ impl FakemanWindow {
         }
     }
 
+    /// The banner explaining why the database could not be opened. It lives in the window
+    /// rather than a notification, which needs the window's root to exist first.
+    fn startup_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let message = self.startup_error.clone()?;
+        Some(
+            Alert::error("startup-error", message)
+                .banner()
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.startup_error = None;
+                    cx.notify();
+                })),
+        )
+    }
+
     fn status_bar(&self, t: &Tokens) -> impl IntoElement {
         h_flex()
             .h(dim::STATUS_BAR_HEIGHT)
@@ -1240,6 +1319,7 @@ impl Render for FakemanWindow {
             .bg(t.bg_app)
             .text_color(t.text)
             .child(self.header(&t, cx))
+            .children(self.startup_banner(cx))
             .child(
                 h_flex().flex_1().min_h_0().child(
                     div().flex_1().min_w_0().h_full().child(
@@ -1275,22 +1355,12 @@ fn tokens_for(theme: ThemeChoice) -> Tokens {
     }
 }
 
-/// Opens the database in the OS data directory. If that fails, the app runs
-/// on an empty in-memory database and says so, rather than not starting.
-fn open_store() -> (Store, Option<String>) {
-    let opened = fakeman_store::default_db_path()
-        .map_err(anyhow::Error::from)
-        .and_then(|path| {
-            Store::open_default().map_err(|err| {
-                anyhow::Error::from(err).context(format!("opening {}", path.display()))
-            })
-        });
-    match opened {
-        Ok(store) => (store, None),
-        Err(err) => (
-            Store::open_in_memory().expect("an in-memory database always opens"),
-            Some(format!("{err:#}. Changes will not be saved.")),
-        ),
+/// The database file: `FAKEMAN_DB` when set, for trying fakeman out without touching the
+/// real data, otherwise `fakeman.db` in the OS data directory.
+fn db_path() -> anyhow::Result<PathBuf> {
+    match std::env::var_os("FAKEMAN_DB") {
+        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Ok(fakeman_store::default_db_path()?),
     }
 }
 
@@ -1299,7 +1369,8 @@ fn main() {
         .with_assets(FakemanAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            let prefs_path = Prefs::default_path();
+            let db_path = db_path();
+            let prefs_path = db_path.as_deref().ok().map(Prefs::path_next_to);
             let prefs = prefs_path.as_deref().map(Prefs::load).unwrap_or_default();
             tokens_for(prefs.theme).install(cx);
             let (new, duplicate, send, save) = if cfg!(target_os = "macos") {
@@ -1315,17 +1386,10 @@ fn main() {
                 KeyBinding::new(save, SaveEndpoint, Some("Fakeman")),
             ]);
 
-            let (store, mut startup_error) = open_store();
-            let state = match AppState::load(store) {
-                Ok(state) => state,
-                Err(err) => {
-                    startup_error = Some(format!("{err:#}"));
-                    AppState::load(
-                        Store::open_in_memory().expect("an in-memory database always opens"),
-                    )
-                    .expect("an empty database always loads")
-                }
-            };
+            let startup::Startup {
+                state,
+                error: mut startup_error,
+            } = startup::open(db_path);
             let state = cx.new(|_| state);
 
             let mut options = TitleBar::window_options();
@@ -1341,11 +1405,15 @@ fn main() {
             );
 
             gpui_kit::open_window(options, cx, move |window, cx| {
-                if let Some(message) = startup_error.take() {
-                    window.push_notification(Notification::error(message).title("Database"), cx);
-                }
                 cx.new(|cx| {
-                    FakemanWindow::new(state.clone(), prefs.clone(), prefs_path.clone(), window, cx)
+                    FakemanWindow::new(
+                        state.clone(),
+                        prefs.clone(),
+                        prefs_path.clone(),
+                        startup_error.take(),
+                        window,
+                        cx,
+                    )
                 })
             })
             .expect("failed to open the fakeman window");
