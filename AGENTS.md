@@ -24,7 +24,7 @@ Yesterday's failure: a feature was rebuilt on a stale `main` that the open stack
 2. Look at remote branches (`git branch -r --sort=-committerdate`) and search the open diffs and `docs/PLAN.md` for your feature.
 3. If the work exists or is in flight, build on it or report the overlap. Do not re-implement it.
 
-**Integration branch: `capy/templates`.** `main` is far behind; the real app is an open PR stack (`main` ← #6 ← #7 ← #8 ← #9 ← #10 ← #12 `capy/templates`). Branch from `capy/templates` and open PRs against it (`--base capy/templates`). Once the stack lands, `main` becomes the integration branch and this section changes to say so. If the top of the stack has moved, branch from the new top.
+**Integration branch: `main`.** Branch from an up-to-date `origin/main` and open PRs against it. The old stack branches (`capy/templates` and the `capy/phase-*` branches) have landed in `main` and are retired: do not base new work on them. If you build on someone's open PR instead, base your branch on that PR's branch and say so in the PR.
 
 Branch names: `capy/<topic>` for agent work, any short descriptive name otherwise. One feature or fix per PR. Never merge PRs; the maintainer merges.
 
@@ -55,7 +55,7 @@ Workspace lints: `unsafe_code` is forbidden, `dbg!` and `todo!` are denied, and 
 
 ## CI
 
-CI (`.github/workflows/ci.yml`, steps in `check.yml`) runs on every push and pull request: fmt, clippy, tests and the app build on `windows-latest`. These checks are required; a PR is not mergeable while they fail. macOS runs the same steps when opted in. To run CI by hand on a branch (for example on macOS), see "CI" in [README.md](README.md): `gh workflow run ci.yml -R sozialamt/fakeman --ref <branch>`.
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and on every pull request: `fmt` (Ubuntu), then `clippy` and `test` (tests plus the app build) on `windows-latest`. Pull requests also run `tests-touched` (`.github/workflows/tests-touched.yml`), which fails when `crates/*/src/` changes without any test change; the `no-tests-needed` label is the escape hatch, and the PR must say why. These checks are required; a PR is not mergeable while they fail. macOS runs clippy, tests and the build when opted in. To run CI by hand on a branch (for example on macOS), see "CI" in [README.md](README.md): `gh workflow run ci.yml -R sozialamt/fakeman --ref <branch>`.
 
 Local runs on macOS do not prove Windows works. Link the Windows CI run for your head commit in the PR.
 

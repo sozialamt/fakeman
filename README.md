@@ -52,7 +52,7 @@ gh workflow run ci.yml --ref <branch> -f macos=true   # also run macOS
 Pull requests also run the Tests touched workflow (`.github/workflows/tests-touched.yml`). Its `tests-touched` job fails when the pull request changes files under `crates/*/src/` but no tests. Changing a file under `crates/*/tests/`, a `tests.rs` or `*_tests.rs` file, anything in a `fixtures/` directory, or a line at or below the first `#[cfg(test)]` in a source file counts as a test change. When a change really needs no test, add the `no-tests-needed` label to the pull request; the job reruns and passes. To check a branch locally:
 
 ```sh
-python3 .github/scripts/tests_touched.py origin/capy/templates HEAD
+python3 .github/scripts/tests_touched.py origin/main HEAD
 ```
 
 ## Release
